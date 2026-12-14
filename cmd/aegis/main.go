@@ -14,9 +14,11 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"aegis/internal/mailbox"
 	"aegis/internal/secure"
 	"aegis/internal/transport"
 	"github.com/libp2p/go-libp2p/core/host"
@@ -28,12 +30,13 @@ import (
 const messageProtocol = "/aegis/message/1"
 
 type node struct {
-	h      host.Host
-	wan    *transport.WAN
-	server peer.AddrInfo
-	store  *secure.Store
-	inv    invitation
-	ttl    time.Duration
+	delivery sync.Mutex
+	h        host.Host
+	wan      *transport.WAN
+	server   peer.AddrInfo
+	store    *secure.Store
+	inv      invitation
+	ttl      time.Duration
 }
 
 func (n *node) open(ctx context.Context, id peer.ID, proto protocol.ID) (network.Stream, error) {
@@ -97,7 +100,11 @@ func (n *node) command(ctx context.Context, line string) (any, error) {
 		return n.store.Contacts()
 	case "history":
 		return n.store.History()
+	case "sync":
+		return n.synchronize(ctx)
 	case "send":
+		n.delivery.Lock()
+		defer n.delivery.Unlock()
 		to, text, ok := strings.Cut(arg, " ")
 		if !ok {
 			return nil, errors.New("use send PEER_ID TEXT")
@@ -110,9 +117,9 @@ func (n *node) command(ctx context.Context, line string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return n.deliver(ctx, env)
+		return n.dispatch(ctx, env)
 	default:
-		return nil, errors.New("commands: id, peers, invite FILE.png, pair FILE.png, contacts, send PEER_ID TEXT, history, quit")
+		return nil, errors.New("commands: id, peers, invite FILE.png, pair FILE.png, contacts, send PEER_ID TEXT, history, sync, quit")
 	}
 }
 
@@ -124,7 +131,7 @@ func (traversalLog) Trace(event *holepunch.Event) {
 
 func run() error {
 	infra := flag.String("infra", "", "self-hosted server multiaddress ending in /p2p/ID")
-	serve := flag.Bool("serve", false, "run rendezvous and circuit relay services")
+	serve := flag.Bool("serve", false, "run rendezvous, circuit relay and mailbox services")
 	listen := flag.String("listen", "/ip4/0.0.0.0/udp/0/quic-v1", "QUIC listen multiaddress")
 	path := flag.String("db", "aegis.db", "private SQLite device file")
 	lan := flag.Bool("mdns", false, "discover devices on a trusted LAN")
@@ -156,6 +163,9 @@ func run() error {
 	defer cancel()
 	if *serve {
 		transport.Serve(h)
+		if err := mailbox.Serve(ctx, h, db); err != nil {
+			return err
+		}
 		fmt.Println(h.ID())
 		for _, addr := range h.Addrs() {
 			log.Printf("infrastructure %s/p2p/%s", addr, h.ID())
@@ -191,6 +201,9 @@ func run() error {
 		defer service.Close()
 	}
 	fmt.Println(h.ID())
+	stopped := make(chan struct{})
+	go n.retry(ctx, stopped)
+	defer func() { cancel(); <-stopped }()
 	input := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for input.Scan() {
