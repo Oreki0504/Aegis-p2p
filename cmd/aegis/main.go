@@ -7,10 +7,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	libp2p "github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"aegis/internal/secure"
@@ -24,14 +28,22 @@ import (
 const messageProtocol = "/aegis/message/1"
 
 type node struct {
-	h     host.Host
-	store *secure.Store
-	inv   invitation
-	ttl   time.Duration
+	h      host.Host
+	wan    *transport.WAN
+	server peer.AddrInfo
+	store  *secure.Store
+	inv    invitation
+	ttl    time.Duration
 }
 
 func (n *node) open(ctx context.Context, id peer.ID, proto protocol.ID) (network.Stream, error) {
-	s, err := n.h.NewStream(ctx, id, proto)
+	var s network.Stream
+	var err error
+	if n.wan != nil {
+		s, err = n.wan.Open(ctx, id, proto)
+	} else {
+		s, err = n.h.NewStream(ctx, id, proto)
+	}
 	if err == nil {
 		s.SetDeadline(time.Now().Add(15 * time.Second))
 	}
@@ -104,7 +116,15 @@ func (n *node) command(ctx context.Context, line string) (any, error) {
 	}
 }
 
+type traversalLog struct{}
+
+func (traversalLog) Trace(event *holepunch.Event) {
+	log.Printf("DCUtR %s remote=%s %+v", event.Type, event.Remote, event.Evt)
+}
+
 func run() error {
+	infra := flag.String("infra", "", "self-hosted server multiaddress ending in /p2p/ID")
+	serve := flag.Bool("serve", false, "run rendezvous and circuit relay services")
 	listen := flag.String("listen", "/ip4/0.0.0.0/udp/0/quic-v1", "QUIC listen multiaddress")
 	path := flag.String("db", "aegis.db", "private SQLite device file")
 	lan := flag.Bool("mdns", false, "discover devices on a trusted LAN")
@@ -118,13 +138,33 @@ func run() error {
 		return err
 	}
 	defer db.Close()
-	h, err := transport.New(*listen, key)
+	var opts []libp2p.Option
+	if *serve {
+		if *infra != "" || *lan {
+			return errors.New("server mode cannot join another server or use mDNS")
+		}
+		opts = append(opts, libp2p.ForceReachabilityPublic(), libp2p.EnableRelayService())
+	} else if *infra != "" {
+		opts = append(opts, libp2p.EnableHolePunching(holepunch.WithTracer(traversalLog{})))
+	}
+	h, err := transport.New(*listen, key, opts...)
 	if err != nil {
 		return err
 	}
 	defer h.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if *serve {
+		transport.Serve(h)
+		fmt.Println(h.ID())
+		for _, addr := range h.Addrs() {
+			log.Printf("infrastructure %s/p2p/%s", addr, h.ID())
+		}
+		stop, done := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer done()
+		<-stop.Done()
+		return nil
+	}
 	store, err := secure.New(db, h.ID().String())
 	if err != nil {
 		return err
@@ -132,6 +172,17 @@ func run() error {
 	n := &node{h: h, store: store, ttl: *ttl}
 	h.SetStreamHandler(pairProtocol, n.accept)
 	h.SetStreamHandler(messageProtocol, n.receive)
+	if *infra != "" {
+		server, err := peer.AddrInfoFromString(*infra)
+		if err != nil {
+			return err
+		}
+		n.server = *server
+		n.wan, err = transport.Join(ctx, h, *server)
+		if err != nil {
+			return err
+		}
+	}
 	if *lan {
 		service, err := transport.Discover(ctx, h, func(id peer.ID) { log.Println("mDNS connected", id) })
 		if err != nil {
