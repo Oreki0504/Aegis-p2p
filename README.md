@@ -2,6 +2,58 @@
 
 A peer-to-peer instant messaging application built with Go, featuring end-to-end encryption, direct peer connections, NAT traversal, relay fallback, and offline message delivery.
 
+## Running the MVP
+
+The CLI uses Go 1.26.8 with CGO and a C compiler for SQLite. Build from this directory.
+
+```sh
+mkdir -p bin
+go build -o bin/aegis ./cmd/aegis
+go test ./...
+```
+
+### Two devices on a trusted LAN
+
+Start one terminal per device. Use a different private database for each device. Both processes must be online for pairing.
+
+```sh
+bin/aegis -db alice.db -mdns
+bin/aegis -db bob.db -mdns
+```
+
+1. Each process prints its Ed25519 peer ID. Run `peers` to see connected peers.
+2. On Alice run `invite alice.png`. Show this image to Bob over a trusted channel. It authorizes one device, expires in five minutes and becomes invalid when replaced or when Alice exits.
+3. On Bob run `pair alice.png` with the path to his copy of the QR image. The CLI reads PNG files. Verify both device IDs with `id` and `contacts` and discard the QR copies.
+4. On Bob run `send ALICE_PEER_ID Hello Alice`, substituting the ID printed by Alice. Run `history` on Alice, then reply with `send BOB_PEER_ID Hello Bob`. Run `quit` for an orderly shutdown. Reuse the same database on restart.
+
+The first output line is the local peer ID. Each subsequent command returns a JSON object with a result or an error. Logs go to stderr. Text must fit in one line and at most 16 KiB. Discovery only establishes connectivity. A peer needs an authenticated Olm session before it can exchange messages.
+
+### Across networks and offline delivery
+
+On a reachable node with an open UDP port run the following command.
+
+```sh
+bin/aegis -serve -db server.db -listen /ip4/0.0.0.0/udp/4200/quic-v1
+```
+
+Configure both clients with the server's reachable IP address and the printed server ID. Replace the placeholders below. You can set `AEGIS_INFRA` as the default or pass `-infra` per client. No public operator is bundled. The self-hosted service provides bootstrap, a short-lived rendezvous directory, Circuit Relay v2 and an encrypted mailbox.
+
+```sh
+bin/aegis -db alice.db -infra /ip4/SERVER_IP/udp/4200/quic-v1/p2p/SERVER_ID
+```
+
+Pair as above. Existing connections are reused. For a fresh connection the client looks up the observed QUIC address, tries a direct dial, then falls back to the reserved circuit. libp2p can coordinate a direct upgrade using DCUtR when public candidates exist. The returned address for a live send shows the route that acknowledged the message.
+
+Stop Bob, send from Alice, then restart Bob using the same database and infrastructure. Run `sync` and `history` on Bob. Clients also retry and poll every five seconds. A `queued` result means the original ciphertext is pending locally. A `mailbox` result means the server acknowledged storage. Recipient delivery is verified by the recipient's history. The mailbox deletes acknowledged messages only after the receiving client has durably handled them. A repeated ciphertext with the same sender and ID is safe to acknowledge. Expired envelopes are excluded from delivery. Use `-ttl 30m` to change the default 24-hour lifetime within 1 second to 7 days.
+
+### Security and operational limits
+
+- QUIC authenticates each libp2p connection. A one-time QR capability and the authenticated peer IDs bind the X25519 prekey exchange to both devices. The Go Olm implementation in mautrix handles the Double Ratchet. The authenticated payload includes sender, recipient, ID and expiry.
+- The SQLite database contains device secrets, ratchet state and readable local history. Protect its directory and sidecar files with private permissions and disk encryption. Avoid cloning or rolling back a live identity. Expiry governs delivery and leaves local history intact.
+- The server sees routing metadata and can delay or drop traffic. Run this MVP with trusted participants. Public deployment would need abuse controls, quotas, service monitoring and independent security review.
+- The CLI accepts one device per identity. An interrupted initial confirmation can leave only one side paired. There is no account recovery or multi-device synchronization. Large out-of-order backlogs are subject to the Olm skipped-key window.
+- `go test -race ./...` exercises the packages with the Go race detector. Automated network tests use local QUIC peers. Testing multicast and real routing requires a suitable separate network.
+
 ## Goals
 
 Build a simple, reliable, and secure P2P messaging application.

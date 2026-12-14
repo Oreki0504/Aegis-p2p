@@ -130,7 +130,7 @@ func (traversalLog) Trace(event *holepunch.Event) {
 }
 
 func run() error {
-	infra := flag.String("infra", "", "self-hosted server multiaddress ending in /p2p/ID")
+	infra := flag.String("infra", os.Getenv("AEGIS_INFRA"), "self-hosted server multiaddress ending in /p2p/ID")
 	serve := flag.Bool("serve", false, "run rendezvous, circuit relay and mailbox services")
 	listen := flag.String("listen", "/ip4/0.0.0.0/udp/0/quic-v1", "QUIC listen multiaddress")
 	path := flag.String("db", "aegis.db", "private SQLite device file")
