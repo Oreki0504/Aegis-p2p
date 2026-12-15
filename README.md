@@ -4,7 +4,7 @@ A peer-to-peer instant messaging application built with Go, featuring end-to-end
 
 ## Running the MVP
 
-The CLI uses Go 1.26.8 with CGO and a C compiler for SQLite. Build from this directory.
+The CLI and local web interface use Go 1.26.8 with CGO and a C compiler for SQLite. Build from this directory.
 
 ```sh
 mkdir -p bin
@@ -12,7 +12,23 @@ go build -o bin/aegis ./cmd/aegis
 go test ./...
 ```
 
-### Two devices on a trusted LAN
+### Local web interface
+
+Run the client on each device on a trusted LAN, using a different database on each.
+
+```sh
+bin/aegis -web -mdns -db alice.db
+```
+
+Open the complete URL printed in the terminal **on the same device**. The web server listens on a random port on 127.0.0.1. The URL grants access to this device's messages and controls. Keep it private. The page removes the fragment and keeps the session key in the current tab's session storage. Restarting Aegis invalidates the link. Press Ctrl+C to stop the client.
+
+1. Choose **生成邀请码** and save the QR image. Transfer only that image to your friend over a trusted channel. It expires in five minutes and can be used once.
+2. Your friend selects **导入二维码** and chooses the PNG while both peers are online. Use the **+** button for additional contacts. Compare the full device IDs using the copy buttons.
+3. Select a contact and press Enter to send or Shift+Enter for a line break. The interface distinguishes received acknowledgements, mailbox storage and messages queued locally. The sync button retries pending messages and checks the mailbox.
+
+The Chinese interface is embedded in the Go binary. No Node.js or separate frontend server is required. Rebuild after editing files in `cmd/aegis/web/`. Use `-infra` for cross-network and offline delivery as described below. The infrastructure process uses `-serve` separately. Run only one client per database.
+
+### Terminal clients on a trusted LAN
 
 Start one terminal per device. Use a different private database for each device. Both processes must be online for pairing.
 

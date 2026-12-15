@@ -7,8 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	libp2p "github.com/libp2p/go-libp2p"
-	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"io"
 	"log"
 	"os"
@@ -21,10 +19,13 @@ import (
 	"aegis/internal/mailbox"
 	"aegis/internal/secure"
 	"aegis/internal/transport"
+
+	libp2p "github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 )
 
 const messageProtocol = "/aegis/message/1"
@@ -103,24 +104,31 @@ func (n *node) command(ctx context.Context, line string) (any, error) {
 	case "sync":
 		return n.synchronize(ctx)
 	case "send":
-		n.delivery.Lock()
-		defer n.delivery.Unlock()
 		to, text, ok := strings.Cut(arg, " ")
 		if !ok {
 			return nil, errors.New("use send PEER_ID TEXT")
 		}
-		id, err := peer.Decode(to)
-		if err != nil {
-			return nil, err
-		}
-		env, err := n.store.Encrypt(id.String(), text, time.Now().Add(n.ttl).Unix())
-		if err != nil {
-			return nil, err
-		}
-		return n.dispatch(ctx, env)
+		return n.send(ctx, to, text)
 	default:
 		return nil, errors.New("commands: id, peers, invite FILE.png, pair FILE.png, contacts, send PEER_ID TEXT, history, sync, quit")
 	}
+}
+
+func (n *node) send(ctx context.Context, to, text string) (string, error) {
+	n.delivery.Lock()
+	defer n.delivery.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	id, err := peer.Decode(to)
+	if err != nil {
+		return "", err
+	}
+	env, err := n.store.Encrypt(id.String(), text, time.Now().Add(n.ttl).Unix())
+	if err != nil {
+		return "", err
+	}
+	return n.dispatch(ctx, env)
 }
 
 type traversalLog struct{}
@@ -131,12 +139,16 @@ func (traversalLog) Trace(event *holepunch.Event) {
 
 func run() error {
 	infra := flag.String("infra", os.Getenv("AEGIS_INFRA"), "self-hosted server multiaddress ending in /p2p/ID")
+	web := flag.Bool("web", false, "serve a local browser interface instead of the terminal client")
 	serve := flag.Bool("serve", false, "run rendezvous, circuit relay and mailbox services")
 	listen := flag.String("listen", "/ip4/0.0.0.0/udp/0/quic-v1", "QUIC listen multiaddress")
 	path := flag.String("db", "aegis.db", "private SQLite device file")
 	lan := flag.Bool("mdns", false, "discover devices on a trusted LAN")
 	ttl := flag.Duration("ttl", 24*time.Hour, "outgoing message lifetime")
 	flag.Parse()
+	if *web && *serve {
+		return errors.New("-web is only available in client mode")
+	}
 	if *ttl < time.Second || *ttl > 7*24*time.Hour {
 		return errors.New("ttl must be between 1s and 168h")
 	}
@@ -200,10 +212,15 @@ func run() error {
 		}
 		defer service.Close()
 	}
-	fmt.Println(h.ID())
 	stopped := make(chan struct{})
 	go n.retry(ctx, stopped)
 	defer func() { cancel(); <-stopped }()
+	if *web {
+		stop, done := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer done()
+		return n.serveWeb(stop)
+	}
+	fmt.Println(h.ID())
 	input := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for input.Scan() {

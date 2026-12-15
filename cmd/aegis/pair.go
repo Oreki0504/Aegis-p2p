@@ -30,16 +30,20 @@ type invitation struct {
 }
 
 func (n *node) invite(path string) error {
-	token := base64.RawURLEncoding.EncodeToString(randomCode())
-	data, err := qr.Encode("aegis:1:"+n.h.ID().String()+":"+token, qr.Medium, 512)
-	if err != nil {
-		return err
-	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	return n.writeInvitation(f)
+}
+
+func (n *node) writeInvitation(f io.Writer) error {
+	token := base64.RawURLEncoding.EncodeToString(randomCode())
+	data, err := qr.Encode("aegis:1:"+n.h.ID().String()+":"+token, qr.Medium, 512)
+	if err != nil {
+		return err
+	}
 	n.inv.Lock()
 	defer n.inv.Unlock()
 	if _, err = f.Write(data); err != nil {
@@ -52,21 +56,17 @@ func (n *node) invite(path string) error {
 
 func randomCode() []byte { b := make([]byte, 32); rand.Read(b); return b }
 
-func scan(path string) (peer.ID, string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", "", err
-	}
-	defer f.Close()
-	const max = 4 << 20
-	config, err := png.DecodeConfig(io.LimitReader(f, max))
+const maxQRSize = 4 << 20
+
+func scan(f io.ReadSeeker) (peer.ID, string, error) {
+	config, err := png.DecodeConfig(io.LimitReader(f, maxQRSize))
 	if err != nil || config.Width > 2048 || config.Height > 2048 {
 		return "", "", errors.New("invalid or oversized QR image")
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return "", "", err
 	}
-	img, err := png.Decode(io.LimitReader(f, max))
+	img, err := png.Decode(io.LimitReader(f, maxQRSize))
 	if err != nil {
 		return "", "", err
 	}
@@ -119,7 +119,16 @@ func (n *node) accept(s network.Stream) {
 }
 
 func (n *node) pair(ctx context.Context, path string) (string, error) {
-	id, token, err := scan(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return n.pairQR(ctx, f)
+}
+
+func (n *node) pairQR(ctx context.Context, f io.ReadSeeker) (string, error) {
+	id, token, err := scan(f)
 	if err != nil {
 		return "", err
 	}

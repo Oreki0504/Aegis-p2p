@@ -1,0 +1,141 @@
+:root {
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #142f3b;
+  --muted: #687f88;
+  --line: #dfe8ea;
+  --teal: #087c72;
+}
+* { box-sizing: border-box }
+[hidden], .mobile, .symbols { display: none !important }
+body, h1, h2, p { margin: 0 }
+body {
+  display: grid;
+  place-items: center;
+  height: 100vh; height: 100dvh;
+  background: #eaf0f1;
+}
+button, input, textarea, a { font: inherit; color: inherit; min-width: 0 }
+button, a {
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  gap: 9px; background: white; border: 1px solid #cedcdf; padding: 11px 19px;
+  border-radius: 11px; text-decoration: none; font-size: 14px; font-weight: 600;
+  transition: background .15s;
+}
+button:hover, a:hover { background: #edf5f4 }
+button:disabled { cursor: default; opacity: .48 }
+:focus-visible { outline: 3px solid #35bea9; outline-offset: 2px }
+button.icon { padding: 8px; border: 0; background: transparent; color: var(--muted); flex-shrink: 0 }
+button.icon:hover { background: #0c798412; color: var(--teal) }
+.primary { background: var(--teal); color: white; border-color: transparent }
+.primary:hover:not(:disabled) { background: #066960 }
+svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+.shell {
+  position: relative; display: grid; grid-template-columns: clamp(286px,26vw,340px) minmax(0,1fr);
+  width: min(1380px,94vw); height: min(940px,92vh); height: min(940px,92dvh);
+  border-radius: 22px; overflow: hidden; background: white;
+  box-shadow: 0 16px 58px #172d3f14, 0 2px 8px #16394908;
+}
+aside, main, .roster { display: flex; flex-direction: column; min-height: 0 }
+aside { background: #142734; color: #f2f8fa; --muted: #98afbb }
+.brand, .bar, .identity, .row, .find, .secure, .actions { display: flex; align-items: center }
+.row { justify-content: space-between; gap: 8px }
+.brand, .bar { min-height: 78px; padding: 0 26px; gap: 12px }
+.brand { font: 650 26px/1.2 system-ui,sans-serif; letter-spacing: -.9px }
+.brand svg:first-child { width: 32px; height: 36px; stroke: none }
+.brand .icon { margin-left: auto }
+.brand .icon svg:first-child { stroke: currentColor; width: 20px; height: 20px }
+aside button { border: 0; background: transparent }
+aside button:hover, aside button.icon:hover, .selected { background: #ffffff10; color: white }
+.roster { flex: 1; padding: 20px 20px 0 }
+.roster .row { margin: 0 4px 16px }
+.roster h2 { font-size: 19px; font-weight: 600 }
+#add { color: #91e7d4; background: #76e2cb1c; padding: 6px; border-radius: 9px }
+#add:hover { background: #76e2cb33 }
+.find { padding: 0 13px; gap: 10px; border-radius: 10px; color: var(--muted); background: #ffffff0d }
+.find:focus-within { box-shadow: 0 0 0 1px #77cfbf }
+.find svg { width: 17px }
+input { width: 100%; padding: 10px 0; background: transparent; border: 0; font-size: 14px; color: white }
+input:focus { outline: none }
+input::placeholder { color: var(--muted) }
+#list { overflow: auto; margin: 17px -6px 0; scrollbar-width: thin }
+.contact { width:100%; padding: 13px 10px; gap: 12px; text-align: left; justify-content: flex-start }
+.contact.selected { color: #a0f3e2; background: #66e3c518 }
+.contact div { min-width: 0 }
+.contact small { display: block; color: var(--muted); font-weight: 400; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px }
+#emptyList { text-align: center; margin: 48px 0 16px; font-size: 14px; color: var(--muted) }
+#emptyList svg { width: 30px; height: 30px; opacity: .7; margin-bottom: 5px; stroke-width: 1.4 }
+.identity { padding: 22px; gap: 12px; border-top: 1px solid #ffffff14 }
+.identity strong { font-size: 14px; font-weight: 500 }
+.identity code { display: block; font-size: 12px; color: var(--muted); margin-top: 3px }
+.identity .icon { margin-left: auto }
+.avatar {
+  position: relative; display: grid; flex: none; place-items: center;
+  color: #a1ebdd; background: #244653; width: 42px; height: 42px;
+  border-radius: 50%; font: 600 15px/1 system-ui;
+}
+.online::after {
+  content: ""; position: absolute; bottom: 0; right: 0;
+  background: #53d6a9; border: 2px solid #142734; width: 9px; height: 9px; border-radius: 50%;
+}
+main { min-width: 0; background: #f9fbfb }
+.bar { background: white; border-bottom: 1px solid var(--line); gap: 10px }
+h1 { font-size: 18px; line-height: 1.4; font-weight: 600 }
+small { color: var(--muted) }
+.secure { font-size: 13px; color: var(--teal); gap: 6px; margin-left: auto; white-space: nowrap }
+.secure svg { width: 16px; height: 16px }
+#sync { margin-left: 7px }
+#sync:disabled svg { animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+#warning { background: #fff2da; color: #865820; padding: 10px; font-size: 14px; text-align: center }
+#welcome { text-align: center; margin: auto; padding: 18px 22px 9%; overflow: auto }
+#art { width: min(100%,404px); height: auto; max-height: 31vh; display: block; margin: 0 auto 20px; stroke: none }
+#welcome h2 { font-size: clamp(23px,2.15vw,30px); letter-spacing: .02em }
+#welcome p { font-size: 15px; color: var(--muted); margin: 9px 0 27px }
+.actions { justify-content: center; flex-wrap: wrap; gap: 13px }
+.actions button { min-width: 149px; min-height: 48px }
+#thread { flex: 1; overflow: auto; padding: 20px clamp(16px,4vw,64px); display: flex; flex-direction: column; gap: 14px }
+.prompt { text-align: center; margin: auto; color: var(--muted); font-size: 14px }
+.bubble { align-self: start; background: white; border: 1px solid var(--line); padding: 11px 16px; max-width: 78%; border-radius: 4px 17px 17px; white-space: pre-wrap; overflow-wrap: anywhere }
+.mine { align-self: end; background: var(--teal); color: white; border-color: transparent; border-radius: 17px 4px 17px 17px }
+#composer { padding: 8px clamp(14px,3vw,42px) 26px }
+.composeBox { background: white; border: 1px solid var(--line); border-radius: 16px; padding: 15px 17px 12px; box-shadow: 0 3px 10px #14384a07 }
+.composeBox:focus-within { border-color: #6fb8ac }
+textarea { width: 100%; border: none; outline: none !important; resize: none; padding: 0; background: transparent }
+#sendButton { padding: 8px 16px; font-weight: 500 }
+#sendButton svg { width: 17px }
+dialog { width: min(400px,93vw); text-align: center; border: 0; color: inherit; border-radius: 20px; padding: 24px; box-shadow: 0 24px 68px #09233333 }
+dialog::backdrop { background: #12263670 }
+dialog h2 { font-size: 19px }
+.switch { background: #eef3f4; padding: 4px; display: flex; margin: 17px 0; border-radius: 12px }
+.switch button { flex: 1; padding: 8px 0; border: none; font-weight: 500 }
+.switch [aria-pressed=false] { background: transparent; color: var(--muted) }
+.switch [aria-pressed=true] { color: var(--teal); box-shadow: 0 1px 4px #123a4912 }
+dialog p { font-size: 14px; margin: 8px auto 18px }
+dialog small { display: block; margin-top: 18px; font-size: 12px }
+#picture { max-width: 100%; height: auto }
+#receive { margin: 32px 0 }
+#pairError { color: #a23227 }
+#toast { position: fixed; left: 50%; bottom: 10vh; transform: translateX(-50%); background: #173441; color: white; border-radius: 12px; padding: 12px 20px; font-size: 14px; width: max-content; max-width: 90vw }
+@media (max-width: 1000px), (max-height: 630px) {
+  .shell { width: 100%; height: 100%; border-radius: 0 }
+}
+@media (max-width: 760px) {
+  .mobile:not([hidden]) { display: inline-flex !important }
+  .shell { display: flex }
+  main { width: 100% }
+  aside { display: none; position: absolute; inset: 0 auto 0 0; width: min(330px,88vw); z-index: 2 }
+  aside.open { display: flex }
+  #shade { background: #0c243766; position: absolute; inset: 0; border: 0; border-radius: 0; z-index: 1 }
+  .bar { min-height: 68px; padding: 0 10px; gap: 4px }
+  .secure { font-size: 12px; gap: 3px }
+  h1 { font-size: 16px }
+  #sync { margin-left: 1px }
+  #welcome { padding: 15px 14px 16% }
+  #welcome p { font-size: 14px }
+  .actions { gap: 9px }
+  .actions button { min-width: 0; padding: 10px 14px }
+  .composeBox small { display: none }
+  .composeBox .row { justify-content: flex-end }
+  #composer { padding-bottom: max(12px,env(safe-area-inset-bottom)) }
+  #copyPeer:not([hidden]) ~ .secure span { display: none }
+}
