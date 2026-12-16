@@ -24,6 +24,13 @@ func directQUIC(a ma.Multiaddr) bool {
 		a[1].Protocol().Code == ma.P_UDP && a[2].Protocol().Code == ma.P_QUIC_V1
 }
 
+// Only locally configured infrastructure may use DNS. A rendezvous reply
+// must be an observed IP endpoint, never a hostname chosen by a remote peer.
+func serverQUIC(a ma.Multiaddr) bool {
+	return directQUIC(a) || (len(a) == 3 && a[0].Protocol().Code == ma.P_DNS4 &&
+		a[1].Protocol().Code == ma.P_UDP && a[2].Protocol().Code == ma.P_QUIC_V1)
+}
+
 // Serve accepts an empty string to register, or a peer ID to look up.
 // Only the authenticated connection provides a registration's identity and address.
 func Serve(h host.Host) {
@@ -69,46 +76,71 @@ type WAN struct {
 	circuit ma.Multiaddr
 }
 
-// Join keeps trying the configured node even if it is offline at startup.
-// Cancel ctx before closing h to stop the renewal loop.
+// Join waits for the first registration attempt, then retries in the background.
 func Join(ctx context.Context, h host.Host, server peer.AddrInfo) (*WAN, error) {
-	if server.ID == h.ID() || len(server.Addrs) == 0 {
+	w, err := newWAN(h, server)
+	if err != nil {
+		return nil, err
+	}
+	next := w.renew(ctx)
+	go w.maintain(ctx, next)
+	return w, nil
+}
+
+// JoinBackground validates the configuration synchronously but never waits for
+// the network. Cancel ctx before closing h to stop the renewal loop.
+func JoinBackground(ctx context.Context, h host.Host, server peer.AddrInfo) (*WAN, error) {
+	w, err := newWAN(h, server)
+	if err != nil {
+		return nil, err
+	}
+	go func() { w.maintain(ctx, w.renew(ctx)) }()
+	return w, nil
+}
+
+func newWAN(h host.Host, server peer.AddrInfo) (*WAN, error) {
+	if server.ID == "" || server.ID == h.ID() || len(server.Addrs) == 0 {
 		return nil, errors.New("expected a remote rendezvous address")
 	}
 	for _, addr := range server.Addrs {
-		if !directQUIC(addr) {
-			return nil, errors.New("expected an IP/UDP/QUIC-v1 rendezvous address")
+		if !serverQUIC(addr) {
+			return nil, errors.New("expected an IP or DNS4 address over UDP/QUIC-v1")
 		}
 	}
 	suffix, err := ma.NewMultiaddr("/p2p/" + server.ID.String() + "/p2p-circuit")
 	if err != nil {
 		return nil, err
 	}
-	w := &WAN{h, server, server.Addrs[0].Encapsulate(suffix)}
-	next := w.renew(ctx)
-	go func() {
-		tick := time.NewTicker(3 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-tick.C:
-				if !now.Before(next) || h.Network().Connectedness(server.ID) != network.Connected {
-					next = w.renew(ctx)
-				}
+	return &WAN{h, server, server.Addrs[0].Encapsulate(suffix)}, nil
+}
+
+func (w *WAN) maintain(ctx context.Context, next time.Time) {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			if !now.Before(next) || w.h.Network().Connectedness(w.server.ID) != network.Connected {
+				next = w.renew(ctx)
 			}
 		}
-	}()
-	return w, nil
+	}
 }
 
 func (w *WAN) renew(ctx context.Context) time.Time {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	reservation, err := client.Reserve(ctx, w.h, w.server)
-	if err == nil {
-		_, err = w.query(ctx, "")
+	// A full relay may still provide rendezvous for direct QUIC.
+	if err == nil || w.h.Network().Connectedness(w.server.ID) == network.Connected {
+		_, registerErr := w.query(ctx, "")
+		if registerErr == nil && err != nil {
+			log.Printf("relay unavailable, registered for direct connections: %v", err)
+			return time.Now().Add(20 * time.Second)
+		}
+		err = registerErr
 	}
 	if err != nil {
 		log.Printf("rendezvous/relay unavailable, retrying: %v", err)

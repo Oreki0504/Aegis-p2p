@@ -38,6 +38,37 @@ func testNode(t *testing.T) *node {
 	return n
 }
 
+func TestInfraSelection(t *testing.T) {
+	t.Setenv("AEGIS_INFRA", "custom")
+	if got := resolveInfra("", false, false); got != "custom" {
+		t.Fatalf("environment override: %q", got)
+	}
+	if got := resolveInfra("override", true, false); got != "override" {
+		t.Fatalf("flag override: %q", got)
+	}
+	if got := resolveInfra("", true, false); got != "" {
+		t.Fatalf("explicit -infra= did not disable infrastructure: %q", got)
+	}
+	if got := resolveInfra("", false, true); got != "" {
+		t.Fatalf("server inherited client infrastructure: %q", got)
+	}
+	t.Setenv("AEGIS_INFRA", "")
+	if got := resolveInfra("", false, false); got != "" {
+		t.Fatalf("empty environment variable did not disable infrastructure: %q", got)
+	}
+	if err := os.Unsetenv("AEGIS_INFRA"); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveInfra("", false, true); got != "" {
+		t.Fatalf("server tried to join built-in relay: %q", got)
+	}
+	addr := resolveInfra("", false, false)
+	info, err := peer.AddrInfoFromString(addr)
+	if err != nil || len(info.Addrs) != 1 || info.Addrs[0].String() != "/dns4/oreki0504.com/udp/4200/quic-v1" || info.ID.String() != "12D3KooWCfzWq8ZEXjAypCRrT5GDMeMV6sAwXpG1AGd8PFkuTFNR" {
+		t.Fatalf("unexpected default relay: %q, %v", addr, err)
+	}
+}
+
 func TestDevicePairAndSend(t *testing.T) {
 	alice, bob := testNode(t), testNode(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

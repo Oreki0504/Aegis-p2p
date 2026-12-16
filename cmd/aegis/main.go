@@ -31,6 +31,9 @@ import (
 
 const messageProtocol = "/aegis/message/1"
 
+// DNS can change without changing the authenticated identity of the service.
+const defaultInfra = "/dns4/oreki0504.com/udp/4200/quic-v1/p2p/12D3KooWCfzWq8ZEXjAypCRrT5GDMeMV6sAwXpG1AGd8PFkuTFNR"
+
 type node struct {
 	delivery  sync.Mutex
 	syncPass  sync.Mutex
@@ -199,8 +202,18 @@ func isInteractiveLaunch() bool {
 	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
 }
 
+func resolveInfra(value string, explicit, serve bool) string {
+	if explicit || serve {
+		return value
+	}
+	if addr, ok := os.LookupEnv("AEGIS_INFRA"); ok {
+		return addr
+	}
+	return defaultInfra
+}
+
 func run() error {
-	infra := flag.String("infra", os.Getenv("AEGIS_INFRA"), "self-hosted server multiaddress ending in /p2p/ID")
+	infra := flag.String("infra", "", "override AEGIS_INFRA or the built-in relay at oreki0504.com with a multiaddress ending in /p2p/ID; use -infra= for LAN only")
 	web := flag.Bool("web", false, "serve a local browser interface instead of the terminal client")
 	desktop := flag.Bool("desktop", false, "launch desktop app window with automatic multi-instance database and LAN discovery")
 	noOpen := flag.Bool("no-open", false, "do not automatically launch a browser window in -web mode")
@@ -220,12 +233,16 @@ func run() error {
 		return errors.New("ttl must be between 1s and 168h")
 	}
 
-	explicitDB := false
+	explicitDB, explicitInfra := false, false
 	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "db" {
+		switch f.Name {
+		case "db":
 			explicitDB = true
+		case "infra":
+			explicitInfra = true
 		}
 	})
+	*infra = resolveInfra(*infra, explicitInfra, *serve)
 	autoSlot := 1
 	var unlock func()
 	var err error
@@ -300,7 +317,13 @@ func run() error {
 			return err
 		}
 		n.server = *server
-		n.wan, err = transport.Join(ctx, h, *server)
+		// Desktop and browser clients can begin LAN discovery immediately.
+		// CLI scripts expect the first registration attempt before the ID.
+		join := transport.Join
+		if *web {
+			join = transport.JoinBackground
+		}
+		n.wan, err = join(ctx, h, *server)
 		if err != nil {
 			return err
 		}

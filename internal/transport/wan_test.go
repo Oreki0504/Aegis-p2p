@@ -2,7 +2,9 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,9 +13,90 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
+func TestBackgroundRegistration(t *testing.T) {
+	server, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	h, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	info := peer.AddrInfo{ID: server.ID(), Addrs: server.Addrs()}
+
+	// No relay slots are offered. Rendezvous registration should still work,
+	// and a slow response must not prevent the desktop UI from starting.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	server.SetStreamHandler(rendezvous, func(s network.Stream) {
+		defer s.Close()
+		s.SetDeadline(time.Now().Add(3 * time.Second))
+		var target string
+		if json.NewDecoder(s).Decode(&target) != nil || target != "" {
+			return
+		}
+		started <- struct{}{}
+		<-release
+		json.NewEncoder(s).Encode(s.Conn().RemoteMultiaddr().String())
+	})
+	joined := make(chan error, 1)
+	go func() {
+		_, err := JoinBackground(ctx, h, info)
+		joined <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("registration failed without a relay slot")
+	}
+	select {
+	case err := <-joined:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("JoinBackground waited for the remote response")
+	}
+	info.Addrs = []ma.Multiaddr{ma.StringCast("/dns4/localhost/tcp/4200")}
+	if _, err := JoinBackground(ctx, h, info); err == nil {
+		t.Fatal("accepted an invalid server address")
+	}
+}
+
+func TestServerAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		address          string
+		server, observed bool
+	}{
+		{"/ip4/127.0.0.1/udp/4200/quic-v1", true, true},
+		{"/ip6/::1/udp/4200/quic-v1", true, true},
+		{"/dns4/localhost/udp/4200/quic-v1", true, false},
+		{"/dns4/localhost/tcp/4200", false, false},
+		{"/dns4/localhost/udp/4200/quic-v1/p2p-circuit", false, false},
+		{"/dnsaddr/localhost/udp/4200/quic-v1", false, false},
+	} {
+		addr := ma.StringCast(tc.address)
+		if serverQUIC(addr) != tc.server || directQUIC(addr) != tc.observed {
+			t.Errorf("unexpected address validation for %s", tc.address)
+		}
+	}
+}
+
 func TestRendezvousAndRelay(t *testing.T) {
+	for _, protocol := range []string{"ip4", "dns4"} {
+		t.Run(protocol, func(t *testing.T) { testRendezvousAndRelay(t, protocol) })
+	}
+}
+
+func testRendezvousAndRelay(t *testing.T, protocol string) {
 	local := func() host.Host {
 		h, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
 		if err != nil {
@@ -30,6 +113,9 @@ func TestRendezvousAndRelay(t *testing.T) {
 	}
 	defer r.Close()
 	info := peer.AddrInfo{ID: server.ID(), Addrs: server.Addrs()}
+	if protocol == "dns4" {
+		info.Addrs = []ma.Multiaddr{ma.StringCast(strings.Replace(info.Addrs[0].String(), "/ip4/127.0.0.1/", "/dns4/localhost/", 1))}
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	w, err := Join(ctx, local(), info)
