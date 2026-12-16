@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="342" height="24" viewBox="0 0 342 24" role="img" aria-label="Windows x64, Linux x64, Go 1.26.6+">
+  <g fill="#eaf1ff">
+    <rect width="118" height="24" rx="6"/>
+    <rect x="125" width="95" height="24" rx="6"/>
+    <rect x="227" width="115" height="24" rx="6"/>
+  </g>
+  <path fill="#1d4ed8" d="M10 6h5.5v5.5H10zm6.5 0H22v5.5h-5.5zM10 12.5h5.5V18H10zm6.5 0H22V18h-5.5z"/>
+  <path fill="none" stroke="#1d4ed8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="m136 8 4 4-4 4m6 0h5m94-9-5 5 5 5m6-10 5 5-5 5"/>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#1e40af">
+    <text x="29" y="16.4">Windows x64</text>
+    <text x="154" y="16.4">Linux x64</text>
+    <text x="260" y="16.4">Go 1.26.6+</text>
+  </g>
+</svg>
