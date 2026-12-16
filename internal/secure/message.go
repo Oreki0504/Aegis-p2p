@@ -107,6 +107,10 @@ func (s *Store) Receive(env Envelope) (bool, error) {
 		if err = advance(tx, env.From, sess); err != nil {
 			return err
 		}
+		// An authenticated incoming message proves the peer completed pairing.
+		if _, err = tx.Exec("DELETE FROM pairing_replies WHERE peer=?", env.From); err != nil {
+			return err
+		}
 		fresh = true
 		return save(tx, env, p.Text, false)
 	})

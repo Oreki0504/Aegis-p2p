@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func check(t *testing.T, err error) {
@@ -19,7 +19,7 @@ func check(t *testing.T, err error) {
 
 func device(t *testing.T, dir, name string) *Store {
 	t.Helper()
-	db, err := sql.Open("sqlite3", filepath.Join(dir, name+".db"))
+	db, err := sql.Open("sqlite", filepath.Join(dir, name+".db"))
 	check(t, err)
 	t.Cleanup(func() { db.Close() })
 	s, err := New(db, name)
@@ -87,6 +87,52 @@ func deliver(t *testing.T, s *Store, env Envelope, want bool) {
 	check(t, err)
 	if got != want {
 		t.Fatalf("fresh=%v, want %v", got, want)
+	}
+}
+
+func TestLostPairingReplyAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	a, b := device(t, dir, "alice"), device(t, dir, "bob")
+	offer, err := b.Offer()
+	check(t, err)
+	first, err := a.Initiate("bob", offer)
+	check(t, err)
+	reply, err := b.Accept("alice", first)
+	check(t, err)
+	deadline := time.Now().Unix() + 120
+	queued, err := b.Encrypt("alice", "before retry", deadline)
+	check(t, err)
+	check(t, a.db.Close())
+	check(t, b.db.Close())
+
+	a, b = device(t, dir, "alice"), device(t, dir, "bob")
+	other, err := b.PairingReply("eve")
+	check(t, err)
+	if other != nil {
+		t.Fatal("returned a different peer's confirmation")
+	}
+	saved, err := b.PairingReply("alice")
+	check(t, err)
+	if !bytes.Equal(saved, reply) {
+		t.Fatal("missing original confirmation after restart")
+	}
+	bad := bytes.Clone(saved)
+	bad[len(bad)/2] ^= 1
+	if err := a.Confirm("bob", bad); err == nil {
+		t.Fatal("accepted an invalid confirmation")
+	}
+	check(t, a.Confirm("bob", saved))
+	if err := a.Confirm("bob", saved); err == nil {
+		t.Fatal("restarted an active session")
+	}
+	deliver(t, a, queued, true)
+	response, err := a.Encrypt("bob", "after retry", deadline)
+	check(t, err)
+	deliver(t, b, response, true)
+	saved, err = b.PairingReply("alice")
+	check(t, err)
+	if saved != nil {
+		t.Fatal("retained the proof after authenticated communication")
 	}
 }
 

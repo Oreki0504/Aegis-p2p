@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,13 +32,16 @@ import (
 const messageProtocol = "/aegis/message/1"
 
 type node struct {
-	delivery sync.Mutex
-	h        host.Host
-	wan      *transport.WAN
-	server   peer.AddrInfo
-	store    *secure.Store
-	inv      invitation
-	ttl      time.Duration
+	delivery  sync.Mutex
+	syncPass  sync.Mutex
+	nextRetry string
+	pairing   sync.Mutex
+	h         host.Host
+	wan       *transport.WAN
+	server    peer.AddrInfo
+	store     *secure.Store
+	inv       invitation
+	ttl       time.Duration
 }
 
 func (n *node) open(ctx context.Context, id peer.ID, proto protocol.ID) (network.Stream, error) {
@@ -49,7 +53,11 @@ func (n *node) open(ctx context.Context, id peer.ID, proto protocol.ID) (network
 		s, err = n.h.NewStream(ctx, id, proto)
 	}
 	if err == nil {
-		s.SetDeadline(time.Now().Add(15 * time.Second))
+		deadline := time.Now().Add(15 * time.Second)
+		if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+			deadline = end
+		}
+		s.SetDeadline(deadline)
 	}
 	return s, err
 }
@@ -137,20 +145,112 @@ func (traversalLog) Trace(event *holepunch.Event) {
 	log.Printf("DCUtR %s remote=%s %+v", event.Type, event.Remote, event.Evt)
 }
 
+var errDatabaseInUse = errors.New("database is already in use")
+
+func lockDB(path string) (func(), error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite treats the part following '?' as DSN options, so a lock
+	// derived from the full path would protect a different database.
+	if strings.Contains(path, "?") {
+		return nil, errors.New("database path cannot contain '?'")
+	}
+	// Existing symlinks must share the target database's lock.
+	if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, err
+		}
+	} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, statErr
+	}
+	unlock, err := tryLockFile(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock %q: %w", path, err)
+	}
+	return unlock, nil
+}
+
+func selectAutoDB(dir string) (string, func(), int, error) {
+	for i := 1; i <= 16; i++ {
+		name := "aegis.db"
+		if i > 1 {
+			name = fmt.Sprintf("aegis-%d.db", i)
+		}
+		full := filepath.Join(dir, name)
+		unlock, err := lockDB(full)
+		if err == nil {
+			return full, unlock, i, nil
+		}
+		if !errors.Is(err, errDatabaseInUse) {
+			return "", nil, 0, err
+		}
+	}
+	return "", nil, 0, errors.New("too many local Aegis instances running")
+}
+
+func isInteractiveLaunch() bool {
+	if len(os.Args) != 1 {
+		return false
+	}
+	fi, err := os.Stdin.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
+}
+
 func run() error {
 	infra := flag.String("infra", os.Getenv("AEGIS_INFRA"), "self-hosted server multiaddress ending in /p2p/ID")
 	web := flag.Bool("web", false, "serve a local browser interface instead of the terminal client")
+	desktop := flag.Bool("desktop", false, "launch desktop app window with automatic multi-instance database and LAN discovery")
+	noOpen := flag.Bool("no-open", false, "do not automatically launch a browser window in -web mode")
+	cli := flag.Bool("cli", false, "force terminal JSON CLI mode when started without flags")
 	serve := flag.Bool("serve", false, "run rendezvous, circuit relay and mailbox services")
 	listen := flag.String("listen", "/ip4/0.0.0.0/udp/0/quic-v1", "QUIC listen multiaddress")
 	path := flag.String("db", "aegis.db", "private SQLite device file")
 	lan := flag.Bool("mdns", false, "discover devices on a trusted LAN")
 	ttl := flag.Duration("ttl", 24*time.Hour, "outgoing message lifetime")
 	flag.Parse()
-	if *web && *serve {
-		return errors.New("-web is only available in client mode")
+
+	desktopMode := *desktop || (isInteractiveLaunch() && !*cli && hasDesktopGUI())
+	if (*web || desktopMode) && *serve {
+		return errors.New("-web and -desktop are only available in client mode")
 	}
 	if *ttl < time.Second || *ttl > 7*24*time.Hour {
 		return errors.New("ttl must be between 1s and 168h")
+	}
+
+	explicitDB := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "db" {
+			explicitDB = true
+		}
+	})
+	autoSlot := 1
+	var unlock func()
+	var err error
+	if desktopMode && !explicitDB {
+		dataDir := "."
+		if *desktop {
+			dataDir = defaultDesktopDataDir()
+		}
+		*path, unlock, autoSlot, err = selectAutoDB(dataDir)
+	} else {
+		unlock, err = lockDB(*path)
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	autoQuitOnClose := false
+	if desktopMode {
+		*web = true
+		*lan = true
+		autoQuitOnClose = *desktop || hideTransientConsole()
+		if !autoQuitOnClose {
+			log.Printf("Aegis desktop node #%d starting (database: %s, LAN mDNS enabled)", autoSlot, *path)
+		}
 	}
 	db, key, err := device(*path)
 	if err != nil {
@@ -218,7 +318,7 @@ func run() error {
 	if *web {
 		stop, done := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer done()
-		return n.serveWeb(stop)
+		return n.serveWeb(stop, !*noOpen, autoSlot, autoQuitOnClose)
 	}
 	fmt.Println(h.ID())
 	input := bufio.NewScanner(os.Stdin)

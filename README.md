@@ -1,232 +1,180 @@
 # Aegis-p2p
 
-A peer-to-peer instant messaging application built with Go, featuring end-to-end encryption, direct peer connections, NAT traversal, relay fallback, and offline message delivery.
+English | [Chinese Documentation](README.zh-CN.md)
 
-## Running the MVP
+A peer-to-peer instant messaging application built with Go, featuring end-to-end encryption, direct QUIC peer connections, NAT traversal, relay fallback, and offline message delivery.
 
-The CLI and local web interface use Go 1.26.8 with CGO and a C compiler for SQLite. Build from this directory.
+## Core Principles
+
+- **No centralized account service**: Each device generates and owns its independent cryptographic identity locally.
+- **One device, one identity**: No account sharing or state cloning across devices.
+- **Direct P2P whenever possible**: Prefer LAN direct, WAN direct, and NAT hole-punched connections before falling back to relays.
+- **End-to-end encryption by default**: Every message is encrypted and authenticated with an Olm Double Ratchet session bound to the peer's device identity.
+- **Zero-trust relay and offline mailbox**: Self-hosted infrastructure nodes forward streams and store opaque ciphertexts for offline peers without access to message plaintext.
+
+## Tech Stack
+
+| Component          | Technology                                    |
+| ------------------ | --------------------------------------------- |
+| Language           | Go 1.26.6 or newer (`CGO_ENABLED=0`)         |
+| P2P Networking     | `go-libp2p`                                   |
+| Transport          | QUIC (`quic-go`, TLS 1.3 peer authentication) |
+| LAN Discovery      | mDNS (`_aegis-chat._udp`)                     |
+| WAN Discovery      | Rendezvous observed-endpoint directory        |
+| NAT Traversal      | `libp2p` hole punching (DCUtR)                |
+| Relay Fallback     | `libp2p` Circuit Relay v2                     |
+| Device Identity    | Ed25519                                       |
+| Key Agreement      | X25519 one-time prekey bundle + QR capability |
+| Session Encryption | Olm Double Ratchet (`mautrix/crypto/goolm`)   |
+| Local Storage      | Pure-Go SQLite (`modernc.org/sqlite`, WAL)    |
+| Offline Messaging  | Authenticated Relay Mailbox                   |
+
+The application uses library implementations of the cryptographic primitives. Aegis itself has not undergone an independent security audit.
+
+## Architecture
+
+The application is packaged as a single binary supporting two logical roles:
+
+### Client
+
+- Local Ed25519 identity initialization and contact management
+- LAN mDNS discovery and WAN rendezvous lookup
+- Direct QUIC dialing, NAT hole punching, and Circuit Relay v2 fallback
+- One-time PNG QR code pairing and bidirectional Olm identity proof binding
+- Transactional Double Ratchet encryption, outbox queueing, and local message persistence
+- Interactive JSON CLI and embedded localhost Web UI (available in separate English and Chinese editions)
+
+### Infrastructure (`-serve`)
+
+- **Bootstrap & Rendezvous**: Registers short-lived observed QUIC addresses from authenticated client connections.
+- **Circuit Relay v2**: Forwards encrypted streams when direct connections and hole punching fail.
+- **Offline Mailbox**: Persists opaque encrypted envelopes for offline recipients until acknowledged or expired.
+
+These services can run on a single self-hosted machine while remaining logically independent.
+
+### Connection Priority
+
+1. Existing active connection or LAN direct QUIC connection.
+2. WAN direct QUIC connection via observed Rendezvous endpoint.
+3. NAT hole punching upgrade (DCUtR).
+4. Circuit Relay v2 fallback (or offline mailbox storage if the recipient is unreachable).
+
+## Getting Started
+
+### Download v1.0.0
+
+Get the [Windows and Linux x86-64 builds](https://github.com/Oreki0504/Aegis-p2p/releases/tag/v1.0.0). On Windows, put the executable in a private, writable folder and double-click it. On Linux, extract the tarball and run `./aegis -desktop` inside its directory, or install the Debian package and open Aegis from the applications menu.
+
+Both peers should use v1.0.0 for new pairings. The pairing handshake changed from the development builds. Keep each device's original database when upgrading.
+
+### Build and Test
+
+No C compiler or Node.js toolchain is required. Build and run tests from the repository root:
 
 ```sh
 mkdir -p bin
-go build -o bin/aegis ./cmd/aegis
+CGO_ENABLED=0 go build -o bin/aegis ./cmd/aegis
 go test ./...
 ```
 
-### Local web interface
+On Windows:
 
-Run the client on each device on a trusted LAN, using a different database on each.
+```powershell
+$env:CGO_ENABLED="0"
+go build -o bin/aegis.exe ./cmd/aegis
+go test ./...
+```
+
+To run the optional browser heartbeat regression test with Node.js 18 or later, use `node --test cmd/aegis/web.test.cjs`.
+
+### Local Web Interface (Zero-Config Desktop Launch)
+
+On Windows or desktop systems, simply **double-click the downloaded `.exe`** (or run `bin/aegis` in an interactive terminal without flags):
+
+- Automatically starts Web UI + LAN mDNS discovery (`-web -mdns`) and launches a standalone desktop app window in Edge/Chrome (or your default browser).
+- **Multi-instance friendly**: Double-clicking `aegis.exe` multiple times in the same folder automatically acquires an OS lock and assigns `aegis.db`, `aegis-2.db`, `aegis-3.db`, etc., allowing you to test two or more peers side-by-side on one computer without terminal commands.
+
+Use a distinct `-db` file for each running instance. The OS releases the lock on exit. Leave the empty `.lock` file in place. On Linux, `-desktop` defaults to `$XDG_DATA_HOME/aegis` or `~/.local/share/aegis`.
+
+You can also start a node explicitly from the terminal (pass `-no-open` to suppress auto-opening a browser window, or `-cli` to force raw JSON stdin mode):
 
 ```sh
 bin/aegis -web -mdns -db alice.db
 ```
 
-Open the complete URL printed in the terminal **on the same device**. The web server listens on a random port on 127.0.0.1. The URL grants access to this device's messages and controls. Keep it private. The page removes the fragment and keeps the session key in the current tab's session storage. Restarting Aegis invalidates the link. Press Ctrl+C to stop the client.
+The local web server listens on a random port on `127.0.0.1` and passes a 256-bit bearer key via the URL `#fragment`:
 
-1. Choose **生成邀请码** and save the QR image. Transfer only that image to your friend over a trusted channel. It expires in five minutes and can be used once.
-2. Your friend selects **导入二维码** and chooses the PNG while both peers are online. Use the **+** button for additional contacts. Compare the full device IDs using the copy buttons.
-3. Select a contact and press Enter to send or Shift+Enter for a line break. The interface distinguishes received acknowledgements, mailbox storage and messages queued locally. The sync button retries pending messages and checks the mailbox.
+- English UI (default on non-Chinese locales): `http://127.0.0.1:<port>/#<token>`
+- Chinese UI (auto-selected on Chinese locales): `http://127.0.0.1:<port>/zh#<token>` (click `ZH` / `EN` in the top header bar to switch editions at any time)
 
-The Chinese interface is embedded in the Go binary. No Node.js or separate frontend server is required. Rebuild after editing files in `cmd/aegis/web/`. Use `-infra` for cross-network and offline delivery as described below. The infrastructure process uses `-serve` separately. Run only one client per database.
+Keep the printed link private. Upon loading, the page strips the `#fragment` from the address bar and stores the session token in the current tab's `sessionStorage`. Restarting Aegis invalidates the previous link.
 
-### Terminal clients on a trusted LAN
+1. Click **Create Invite** to generate a one-time invitation (valid for five minutes, single use). Either click **Save PNG** to send the PNG image, or click **Copy Code** to copy the invitation string over a trusted channel.
+2. While both peers are online, your contact clicks **Accept Invite** and either selects the PNG file or pastes the invite code and clicks **Pair**. Use the **+** button in the sidebar to pair additional contacts, and compare full device IDs using the copy buttons.
+3. Select a contact and press `Enter` to send or `Shift+Enter` to insert a line break. Status notifications distinguish direct/relayed acknowledgements, offline mailbox custody, and locally queued retries. Click the sync button to manually retry pending deliveries and poll the mailbox.
 
-Start one terminal per device. Use a different private database for each device. Both processes must be online for pairing.
+### Terminal Clients on a Trusted LAN
+
+Start one terminal process per device with distinct private database files:
 
 ```sh
 bin/aegis -db alice.db -mdns
 bin/aegis -db bob.db -mdns
 ```
 
-1. Each process prints its Ed25519 peer ID. Run `peers` to see connected peers.
-2. On Alice run `invite alice.png`. Show this image to Bob over a trusted channel. It authorizes one device, expires in five minutes and becomes invalid when replaced or when Alice exits.
-3. On Bob run `pair alice.png` with the path to his copy of the QR image. The CLI reads PNG files. Verify both device IDs with `id` and `contacts` and discard the QR copies.
-4. On Bob run `send ALICE_PEER_ID Hello Alice`, substituting the ID printed by Alice. Run `history` on Alice, then reply with `send BOB_PEER_ID Hello Bob`. Run `quit` for an orderly shutdown. Reuse the same database on restart.
+1. Each process prints its local Ed25519 peer ID on the first line. Run `peers` to list connected peers.
+2. On Alice, run `invite alice.png` and transfer the image to Bob over a trusted channel. The invitation authorizes one device, expires in five minutes, and becomes invalid if replaced or if Alice exits.
+3. On Bob, run `pair alice.png`. Verify both device IDs with `id` and `contacts`, then delete the temporary QR image copies.
+4. On Bob, run `send ALICE_PEER_ID Hello Alice`. Run `history` on Alice, then reply with `send BOB_PEER_ID Hello Bob`. Run `quit` for an orderly shutdown.
 
-The first output line is the local peer ID. Each subsequent command returns a JSON object with a result or an error. Logs go to stderr. Text must fit in one line and at most 16 KiB. Discovery only establishes connectivity. A peer needs an authenticated Olm session before it can exchange messages.
+Each CLI command outputs a single-line JSON object containing either `result` or `error`, while operational logs are written to `stderr`. Outgoing messages must fit on a single CLI line and cannot exceed 16 KiB. Network discovery only establishes transport reachability; messages are rejected unless an authenticated Olm session exists.
 
-### Across networks and offline delivery
+### Cross-Network Connectivity and Offline Delivery
 
-On a reachable node with an open UDP port run the following command.
+On a publicly reachable host with an open UDP port, start the self-hosted infrastructure node:
 
 ```sh
 bin/aegis -serve -db server.db -listen /ip4/0.0.0.0/udp/4200/quic-v1
 ```
 
-Configure both clients with the server's reachable IP address and the printed server ID. Replace the placeholders below. You can set `AEGIS_INFRA` as the default or pass `-infra` per client. No public operator is bundled. The self-hosted service provides bootstrap, a short-lived rendezvous directory, Circuit Relay v2 and an encrypted mailbox.
+Configure clients with the server's reachable IP address and printed peer ID via `-infra` or the `AEGIS_INFRA` environment variable:
 
 ```sh
 bin/aegis -db alice.db -infra /ip4/SERVER_IP/udp/4200/quic-v1/p2p/SERVER_ID
 ```
 
-Pair as above. Existing connections are reused. For a fresh connection the client looks up the observed QUIC address, tries a direct dial, then falls back to the reserved circuit. libp2p can coordinate a direct upgrade using DCUtR when public candidates exist. The returned address for a live send shows the route that acknowledged the message.
+Pair two clients as described above. On a fresh send, the client queries the recipient's observed QUIC endpoint, attempts a direct dial first, and falls back to the reserved Circuit Relay v2 path if needed. When public candidates exist, `libp2p` coordinates direct hole-punch upgrades via DCUtR.
 
-Stop Bob, send from Alice, then restart Bob using the same database and infrastructure. Run `sync` and `history` on Bob. Clients also retry and poll every five seconds. A `queued` result means the original ciphertext is pending locally. A `mailbox` result means the server acknowledged storage. Recipient delivery is verified by the recipient's history. The mailbox deletes acknowledged messages only after the receiving client has durably handled them. A repeated ciphertext with the same sender and ID is safe to acknowledge. Expired envelopes are excluded from delivery. Use `-ttl 30m` to change the default 24-hour lifetime within 1 second to 7 days.
+To test offline delivery: stop Bob, send a message from Alice, and restart Bob with the same database and `-infra` address. Clients automatically retry pending outbox items and poll the mailbox every five seconds (or immediately via `sync`).
 
-### Security and operational limits
+- A direct or circuit multiaddress result indicates live recipient acknowledgement.
+- A `mailbox` result indicates that the infrastructure node durably stored the encrypted envelope.
+- A `queued` result indicates that the ciphertext remains queued locally awaiting network reachability.
 
-- QUIC authenticates each libp2p connection. A one-time QR capability and the authenticated peer IDs bind the X25519 prekey exchange to both devices. The Go Olm implementation in mautrix handles the Double Ratchet. The authenticated payload includes sender, recipient, ID and expiry.
-- The SQLite database contains device secrets, ratchet state and readable local history. Protect its directory and sidecar files with private permissions and disk encryption. Avoid cloning or rolling back a live identity. Expiry governs delivery and leaves local history intact.
-- The server sees routing metadata and can delay or drop traffic. Run this MVP with trusted participants. Public deployment would need abuse controls, quotas, service monitoring and independent security review.
-- The CLI accepts one device per identity. An interrupted initial confirmation can leave only one side paired. There is no account recovery or multi-device synchronization. Large out-of-order backlogs are subject to the Olm skipped-key window.
-- `go test -race ./...` exercises the packages with the Go race detector. Automated network tests use local QUIC peers. Testing multicast and real routing requires a suitable separate network.
+The mailbox deletes stored envelopes only after the recipient durably commits and acknowledges them. Repeated deliveries of the exact same `(sender, id, expires, cipher)` tuple are safely acknowledged without advancing the ratchet twice. Expired envelopes are withheld and purged automatically. Use `-ttl 30m` to adjust outgoing message lifetime (between `1s` and `168h`; default `24h`).
 
-## Goals
-
-Build a simple, reliable, and secure P2P messaging application.
-
-Core principles:
-
-- No mandatory centralized account service.
-- One device, one identity.
-- Direct P2P communication whenever possible.
-- Relay as a fallback for unreachable peers.
-- Offline messages delivered through relay mailboxes.
-- End-to-end encryption by default.
-- Public infrastructure with support for self-hosted nodes.
-
-## Tech Stack
-
-| Component          | Technology           |
-| ------------------ | -------------------- |
-| Language           | Go                   |
-| P2P Networking     | libp2p               |
-| Transport          | QUIC                 |
-| LAN Discovery      | mDNS                 |
-| WAN Discovery      | Rendezvous           |
-| NAT Traversal      | libp2p NAT traversal |
-| Relay              | libp2p Circuit Relay |
-| Identity           | Ed25519              |
-| Key Exchange       | X25519               |
-| Message Encryption | Double Ratchet       |
-| Local Storage      | SQLite               |
-| Offline Messaging  | Relay Mailbox        |
-
-Cryptographic implementations should use established, audited libraries. No custom cryptographic algorithms.
-
-## Architecture
-
-The application consists of two main parts.
-
-### Client
-
-- Identity and contact management
-- Peer discovery
-- Connection management
-- End-to-end encryption
-- Messaging
-- Local message storage
-
-### Infrastructure
-
-- Bootstrap: Help peers join the network.
-- Rendezvous: Help peers discover each other.
-- Relay: Forward traffic when direct connections fail.
-- Mailbox: Store encrypted messages for offline recipients.
-
-These services may run on the same machine but remain logically independent.
-
-## MVP Scope
+## Scope
 
 ### Included
 
-- One device per identity.
-- QR code friend pairing.
-- LAN peer discovery.
-- WAN peer discovery.
-- Direct P2P connections.
-- NAT traversal.
-- Relay fallback.
-- One-to-one text messaging.
-- End-to-end encryption.
-- Offline message delivery.
-- Local message persistence.
+- Single-device Ed25519 identity and SQLite persistence
+- One-time PNG QR code pairing
+- LAN mDNS discovery and WAN Rendezvous discovery
+- Direct QUIC transport, NAT hole punching, and Circuit Relay v2 fallback
+- One-to-one Double Ratchet end-to-end encrypted text messaging
+- Store-and-forward encrypted offline mailbox with retries, deduplication, and TTL expiration
+- JSON CLI and embedded localhost Web UI
 
-Initial pairing requires both peers to be online. Once a secure session is established, messages can be delivered while the recipient is offline.
+### Non-Goals
 
-### Out of Scope
+- Multi-device synchronization or account recovery
+- Group messaging, voice/video calls, or large file transfers
+- Onion/anonymous routing or post-quantum key encapsulation
+- Multi-node DHT routing or distributed mailbox replication
 
-Not part of the initial MVP:
+## Security and Operational Limits
 
-- Multi-device synchronization.
-- Group messaging.
-- Voice and video calls.
-- File transfer.
-- Anonymous networking.
-- Complex account recovery.
-- Post-quantum cryptography.
-- Distributed mailbox replication.
-- A full DHT implementation.
-
-Features should only be added when there is a concrete need.
-
-## Network Strategy
-
-Use a hybrid infrastructure model.
-
-- Provide default public infrastructure for easy onboarding.
-- Allow users to configure alternative infrastructure.
-- Support self-hosted rendezvous and relay nodes.
-- Prefer direct connections over relaying.
-- Never trust infrastructure nodes with message plaintext.
-
-The initial version uses a simple rendezvous service instead of implementing a full DHT. DHT can be introduced later if actual requirements justify it.
-
-Connection priority:
-
-1. LAN direct connection.
-2. WAN direct connection.
-3. NAT hole punching.
-4. Relay fallback.
-
-## Development Roadmap
-
-### Phase 1 — Peer Connectivity
-
-- Initialize the Go project.
-- Create libp2p hosts.
-- Implement mDNS discovery.
-- Establish QUIC connections.
-- Exchange basic text messages.
-
-**Acceptance:** Two real devices can discover each other and communicate over a LAN.
-
-### Phase 2 — Secure Messaging
-
-- Implement device identity.
-- Implement QR code pairing.
-- Add peer authentication.
-- Establish E2EE sessions.
-- Implement Double Ratchet messaging.
-- Add local persistence.
-
-**Acceptance:** Two devices can exchange authenticated, end-to-end encrypted messages.
-
-### Phase 3 — Cross-Network Connectivity
-
-- Add rendezvous discovery.
-- Enable NAT traversal.
-- Integrate relay fallback.
-- Handle connection failures and reconnections.
-
-**Acceptance:** Devices on different networks can communicate.
-
-### Phase 4 — Offline Messaging
-
-- Implement relay mailboxes.
-- Store encrypted messages persistently.
-- Add acknowledgements and retries.
-- Implement message deduplication.
-- Add message expiration.
-
-**Acceptance:** A sender can deliver a message to an offline recipient. The recipient receives and decrypts it after reconnecting.
-
-## Development Principles
-
-- Keep the implementation simple.
-- Prefer mature libraries over reinventing infrastructure.
-- Avoid premature abstractions.
-- Do not implement features without a concrete requirement.
-- Test with real devices and real network conditions.
-- Every development phase must have a verifiable acceptance criterion.
-
-**Start small. Make two peers communicate first. Build the rest incrementally.**
+- **Cryptographic binding**: QUIC authenticates each transport connection using Ed25519 peer IDs. A one-time 256-bit QR token and bidirectional Olm encrypted proofs bind the X25519 prekey exchange to both peer IDs. Sender, recipient, message ID, and expiration timestamp are authenticated inside the Olm payload and cross-checked against outer envelope headers.
+- **Local storage protection**: The SQLite database stores device private keys, serialized Olm ratchet states, and readable local message history. Protect the database directory and WAL sidecar files using strict OS file permissions (`0600`) and full-disk encryption. Never clone or roll back a live database file, as reusing stale ratchet states breaks session synchronization.
+- **Infrastructure trust model**: Infrastructure nodes never see message plaintext or session keys, but they can observe connection metadata (peer IDs, timestamps, packet sizes) and can delay or drop traffic. Public deployments require external quotas, abuse controls, monitoring, and independent security auditing.
+- **Pairing and recovery**. Both devices must be online. If confirmation is interrupted, keep both databases and exchange a fresh invitation in either direction. Aegis retries the original encrypted confirmation when available. Only one pairing can run per device at a time. Large out-of-order message backlogs are bounded by the Olm skipped-key window.

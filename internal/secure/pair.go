@@ -132,12 +132,29 @@ func (s *Store) Accept(remote string, first []byte) ([]byte, error) {
 		if err != nil {
 			return err
 		}
-		return s.pair(tx, remote, true, sess)
+		if err := s.pair(tx, remote, true, sess); err != nil {
+			return err
+		}
+		// A disconnect can lose the last frame after this transaction commits.
+		// Keep the exact encrypted proof so recovery never resets the session.
+		_, err = tx.Exec("INSERT INTO pairing_replies(peer,reply) VALUES(?,?)", remote, reply)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return reply, nil
+}
+
+// PairingReply is scoped to the authenticated peer. A retry must still
+// verify this proof against its original, unconfirmed Olm session.
+func (s *Store) PairingReply(remote string) ([]byte, error) {
+	var reply []byte
+	err := s.db.QueryRow("SELECT reply FROM pairing_replies WHERE peer=?", remote).Scan(&reply)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return reply, err
 }
 
 func (s *Store) Confirm(remote string, reply []byte) error {

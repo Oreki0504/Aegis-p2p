@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aegis/internal/secure"
@@ -22,15 +23,21 @@ import (
 //go:embed web/*
 var assets embed.FS
 
-func (n *node) serveWeb(ctx context.Context) error {
+func (n *node) serveWeb(ctx context.Context, autoOpen bool, slot int, quitOnClose bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 	addr := listener.Addr().String()
 	token := base64.RawURLEncoding.EncodeToString(randomCode())
+	var onWindowClosed func()
+	if quitOnClose {
+		onWindowClosed = cancel
+	}
 	srv := &http.Server{
-		Handler:           n.webHandler(addr, token),
+		Handler:           n.webHandlerWithLifecycle(addr, token, onWindowClosed),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -39,6 +46,13 @@ func (n *node) serveWeb(ctx context.Context) error {
 	fmt.Printf("http://%s/#%s\n", addr, token)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
+	if autoOpen {
+		entry := "/"
+		if prefersChineseUI() {
+			entry = "/zh"
+		}
+		openBrowserWindow(fmt.Sprintf("http://%s%s#%s", addr, entry, token), slot)
+	}
 	select {
 	case err := <-done:
 		return err
@@ -53,12 +67,54 @@ func (n *node) serveWeb(ctx context.Context) error {
 }
 
 func (n *node) webHandler(addr, token string) http.Handler {
+	return n.webHandlerWithLifecycle(addr, token, nil)
+}
+
+func (n *node) webHandlerWithLifecycle(addr, token string, onAllClosed func()) http.Handler {
 	mux := http.NewServeMux()
-	for path, file := range map[string]string{"/{$}": "index.html", "/style.css": "style.css", "/app.js": "app.js"} {
+	for path, file := range map[string]string{
+		"/{$}": "index.html", "/zh": "zh.html", "/zh/{$}": "zh.html",
+		"/style.css": "style.css", "/app.js": "app.js", "/icon.svg": "icon.svg",
+	} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFileFS(w, r, assets, "web/"+file)
 		})
 	}
+	var activeWindows atomic.Int32
+	var closeSeq atomic.Uint64
+	mux.HandleFunc("GET /api/alive", func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Time{})
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": ok\n\n")
+		_ = rc.Flush()
+		activeWindows.Add(1)
+		closeSeq.Add(1)
+		defer func() {
+			if activeWindows.Add(-1) <= 0 && onAllClosed != nil {
+				seq := closeSeq.Add(1)
+				time.AfterFunc(3500*time.Millisecond, func() {
+					if activeWindows.Load() <= 0 && closeSeq.Load() == seq {
+						onAllClosed()
+					}
+				})
+			}
+		}()
+		tick := time.NewTicker(20 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-tick.C:
+				if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+					return
+				}
+				_ = rc.Flush()
+			}
+		}
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		contacts, err := n.store.Contacts()
 		if err != nil {
@@ -84,14 +140,30 @@ func (n *node) webHandler(addr, token string) http.Handler {
 	})
 	mux.HandleFunc("POST /api/invite", func(w http.ResponseWriter, r *http.Request) {
 		var image bytes.Buffer
-		if err := n.writeInvitation(&image); err != nil {
+		code, err := n.writeInvitation(&image)
+		if err != nil {
 			http.Error(w, "Cannot create invitation", 500)
 			return
 		}
+		w.Header().Set("X-Aegis-Invite", code)
 		w.Header().Set("Content-Type", "image/png")
 		image.WriteTo(w)
 	})
 	mux.HandleFunc("POST /api/pair", func(w http.ResponseWriter, r *http.Request) {
+		media, _, mErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mErr == nil && media == "text/plain" {
+			data, ok := readBody(w, r, "text/plain", 512)
+			if !ok {
+				return
+			}
+			id, err := n.pairCode(r.Context(), string(data))
+			if err != nil {
+				http.Error(w, "Pairing failed", 422)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]string{"id": id})
+			return
+		}
 		data, ok := readBody(w, r, "image/png", maxQRSize)
 		if !ok {
 			return
@@ -143,6 +215,10 @@ func (n *node) webHandler(addr, token string) http.Handler {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+		}
+		if r.URL.Path == "/api/alive" {
+			mux.ServeHTTP(w, r)
+			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()

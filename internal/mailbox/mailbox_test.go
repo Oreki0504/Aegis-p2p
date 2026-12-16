@@ -13,7 +13,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func check(t *testing.T, err error) {
@@ -33,7 +33,7 @@ func TestMailboxOverQUIC(t *testing.T) {
 		return h
 	}
 	open := func() *sql.DB {
-		db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "local.db"))
+		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "local.db"))
 		check(t, err)
 		t.Cleanup(func() { db.Close() })
 		return db

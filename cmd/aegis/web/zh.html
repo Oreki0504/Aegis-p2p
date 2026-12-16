@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#ffffff">
+  <title>Aegis</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="mark" viewBox="0 0 36 36">
+      <rect width="36" height="36" rx="8" fill="#1E40AF"/>
+      <path d="M18 8 9.5 27h3.8l1.9-4.5h5.6l1.9 4.5h3.8L18 8zm0 6.2 1.8 4.6h-3.6l1.8-4.6z" fill="#FFFFFF"/>
+    </symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="chat" viewBox="0 0 24 24"><path d="M4 16a9 9 0 1 1 4 4l-5 1zM8 10h8m-8 4h5"/></symbol>
+    <symbol id="device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4c0-1-.6-1.5-1.6-1.5H5C4 2.5 3 3 3 4v10q0 1.5 2 1.5"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="reload" viewBox="0 0 24 24"><path d="M20 5v5h-5m5 0a8.5 8.5 0 0 0-16-1m0 10v-5h5m-5 0a8.5 8.5 0 0 0-16 1"/></symbol>
+    <symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm11-1h3v3h-3zm7 0v3m-7 4h3m4 0h-.1"/></symbol>
+    <symbol id="import" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  </svg>
+  <div class="shell">
+    <aside id="sidebar" aria-label="联系人列表">
+      <header class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Aegis
+        <button class="icon mobile" id="hide" aria-label="收起侧栏"><svg><use href="#close"/></svg></button>
+      </header>
+      <section class="roster">
+        <div class="row"><h2>联系人</h2>
+          <button class="icon" id="add" title="配对新设备" aria-label="配对新设备"><svg><use href="#plus"/></svg></button>
+        </div>
+        <label class="find"><svg><use href="#search"/></svg><input type="search" id="filter" aria-label="筛选联系人" placeholder="筛选…"></label>
+        <nav id="list" aria-label="已配对设备"></nav>
+        <div id="emptyList"><svg><use href="#chat"/></svg><p>暂无会话</p></div>
+      </section>
+      <footer class="identity">
+        <span class="avatar"><svg><use href="#device"/></svg></span>
+        <div><strong>本机节点</strong><code id="me">连接中…</code></div>
+        <button class="icon" id="copyMe" title="复制本机节点 ID" aria-label="复制本机节点 ID" disabled><svg><use href="#copy"/></svg></button>
+      </footer>
+    </aside>
+    <button id="shade" class="mobile" aria-label="关闭侧栏" hidden></button>
+    <main>
+      <header class="bar">
+        <button class="icon mobile" id="show" aria-label="打开侧栏" aria-controls="sidebar"><svg><use href="#menu"/></svg></button>
+        <div id="heading"><h1>点对点会话</h1><small id="connection" hidden></small></div>
+        <button class="icon" id="copyPeer" aria-label="复制对端 ID" title="复制对端 ID" hidden><svg><use href="#copy"/></svg></button>
+        <span class="secure"><svg><use href="#lock"/></svg><span>Olm 端到端加密</span></span>
+        <a class="lang" href="/" title="切换至英文界面" aria-label="切换至英文界面">EN</a>
+        <button class="icon" id="sync" aria-label="同步离线消息" title="同步离线消息"><svg><use href="#reload"/></svg></button>
+      </header>
+      <div id="warning" role="alert" hidden></div>
+      <section id="welcome">
+        <div class="emptyMark" aria-hidden="true"><svg><use href="#lock"/></svg></div>
+        <h2>未选择会话</h2>
+        <p>与在线节点交换单次有效的配对二维码或配对码，建立双向认证的 Olm 加密会话。</p>
+        <div class="actions">
+          <button class="primary" id="invite"><svg><use href="#qr"/></svg>生成邀请码</button>
+          <button id="importQR"><svg><use href="#import"/></svg>导入二维码</button>
+        </div>
+      </section>
+      <section id="thread" hidden aria-label="消息记录" role="log" aria-live="polite"></section>
+      <form id="composer" hidden>
+        <div class="composeBox">
+          <textarea id="text" rows="2" placeholder="输入消息…" aria-label="消息内容"></textarea>
+          <div class="row"><small>Enter 发送 · Shift + Enter 换行</small>
+            <button type="submit" class="primary" id="sendButton" disabled>发送<svg><use href="#send"/></svg></button>
+          </div>
+        </div>
+      </form>
+    </main>
+  </div>
+  <dialog id="pairing" aria-labelledby="pairTitle">
+    <header class="row"><h2 id="pairTitle">设备配对</h2><button class="icon" id="dismiss" aria-label="关闭"><svg><use href="#close"/></svg></button></header>
+    <div class="switch">
+      <button id="generate">生成邀请</button><button id="upload">接受邀请</button>
+    </div>
+    <div id="share">
+      <img id="picture" width="208" height="208" alt="单次配对二维码" hidden>
+      <p id="clock"></p>
+      <div class="actions">
+        <a class="primary" download="aegis-invite.png" id="save" hidden>保存图片</a>
+        <button type="button" id="copyCode" hidden>复制配对码</button>
+      </div>
+      <button id="renew" hidden>重新生成</button>
+    </div>
+    <div id="receive" hidden>
+      <p>请确认双方在线，选择邀请二维码 PNG 图片或直接粘贴配对码。</p>
+      <input id="file" type="file" accept="image/png" hidden>
+      <button id="choose" class="primary"><svg><use href="#import"/></svg><span>选择 PNG 图片</span></button>
+      <div class="pasteRow">
+        <input type="text" id="codeInput" placeholder="aegis:1:12D3KooW..." aria-label="配对码">
+        <button type="button" id="pairCodeBtn">配对</button>
+      </div>
+    </div>
+    <p id="pairError" role="alert" hidden></p>
+    <small>配对完成后建议通过线下渠道核对完整节点 ID。</small>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

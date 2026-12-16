@@ -6,7 +6,77 @@ const input = $('text');
 const drafts = new Map();
 let state = { id: '', peers: [], contacts: [], messages: [] };
 let active = '', sending = false, syncing = false, refreshing, toastTimer;
-let qrURL, countdown, inviteVersion = 0;
+let qrURL, inviteCode = '', countdown, inviteVersion = 0;
+
+const TEXT = document.documentElement.lang.startsWith('zh') ? {
+  noMessages: '尚无消息',
+  noMatch: '无匹配联系人',
+  noChats: '暂无会话',
+  defaultTitle: '点对点会话',
+  copyPeerTitle: '复制好友 ID · ',
+  connected: '已连接',
+  disconnected: '未连接',
+  firstPrompt: '已安全配对，发送第一条消息吧。',
+  pairedToast: '已与好友配对',
+  authWarning: '请使用 Aegis 启动时显示的完整链接打开页面。',
+  offlineWarning: '无法连接本机 Aegis，正在重试…',
+  copiedToast: '设备 ID 已复制',
+  codeCopiedToast: '一次性配对码已复制',
+  copyPrompt: '请复制设备 ID',
+  copyCodePrompt: '请复制一次性配对码',
+  tooLongToast: '消息不能超过 16 KiB',
+  queuedToast: '已在本机排队，稍后自动重试',
+  mailboxToast: '已存入加密邮箱，等待好友接收',
+  relayedToast: '已通过中继送达',
+  deliveredToast: '消息已送达',
+  sendUncertain: '未确认发送结果，请先核对聊天记录',
+  syncPending: n => '仍有 ' + n + ' 条待发送',
+  syncedToast: '已同步消息',
+  syncFailed: '同步失败，请检查连接',
+  generating: '正在生成…',
+  expired: '邀请码已过期',
+  countdown: (m, s) => '仅可使用一次 · ' + m + ':' + s + ' 后失效',
+  qrFailed: '无法生成二维码',
+  imgTooLarge: '图片大小不能超过 4 MiB',
+  pairing: '正在配对…',
+  pairSuccess: '配对成功',
+  pairFailed: '配对失败，请确认双方在线且邀请未过期。',
+  choosePng: '选择 PNG 图片',
+} : {
+  noMessages: 'No messages yet',
+  noMatch: 'No matching contacts',
+  noChats: 'No active sessions',
+  defaultTitle: 'Direct Session',
+  copyPeerTitle: 'Copy contact ID · ',
+  connected: 'Connected',
+  disconnected: 'Offline',
+  firstPrompt: 'Paired securely. Send your first message.',
+  pairedToast: 'Paired with contact',
+  authWarning: 'Open this page using the full URL printed by Aegis at startup.',
+  offlineWarning: 'Cannot reach local Aegis process, retrying...',
+  copiedToast: 'Device ID copied',
+  codeCopiedToast: 'One-time invite code copied',
+  copyPrompt: 'Copy device ID',
+  copyCodePrompt: 'Copy one-time invite code',
+  tooLongToast: 'Message cannot exceed 16 KiB',
+  queuedToast: 'Queued locally, will retry automatically',
+  mailboxToast: 'Stored in encrypted mailbox for offline delivery',
+  relayedToast: 'Delivered via relay',
+  deliveredToast: 'Message delivered',
+  sendUncertain: 'Delivery unconfirmed, check chat history first',
+  syncPending: n => n + ' pending message(s) remaining',
+  syncedToast: 'Messages synchronized',
+  syncFailed: 'Sync failed, check connection',
+  generating: 'Generating...',
+  expired: 'Invitation expired',
+  countdown: (m, s) => 'Single use · expires in ' + m + ':' + s,
+  qrFailed: 'Cannot generate QR code',
+  imgTooLarge: 'Image size cannot exceed 4 MiB',
+  pairing: 'Pairing...',
+  pairSuccess: 'Pairing complete',
+  pairFailed: 'Pairing failed. Ensure both peers are online and the invite is valid.',
+  choosePng: 'Select PNG File',
+};
 
 const token = location.hash.slice(1) || sessionStorage.getItem('session');
 if (location.hash) {
@@ -24,6 +94,7 @@ function notify(text) {
 async function api(op, body) {
   const headers = { Authorization: 'Bearer ' + token };
   if (body instanceof ArrayBuffer) headers['Content-Type'] = 'image/png';
+  else if (typeof body === 'string') headers['Content-Type'] = 'text/plain';
   else if (body) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(body);
@@ -32,7 +103,10 @@ async function api(op, body) {
     method: op === 'state' ? 'GET' : 'POST', body, headers, redirect: 'error',
   });
   if (!response.ok) throw new Error(String(response.status));
-  return op === 'invite' ? response.blob() : response.json();
+  if (op === 'invite') {
+    return { code: response.headers.get('X-Aegis-Invite') || '', blob: await response.blob() };
+  }
+  return response.json();
 }
 
 function element(tag, text, cls) {
@@ -76,7 +150,7 @@ function renderList() {
     const avatar = element('span', id.slice(-2).toUpperCase(), 'avatar');
     avatar.classList.toggle('online', state.peers.includes(id));
     const info = element('div', short(id));
-    info.append(element('small', last.get(id) || '尚无消息'));
+    info.append(element('small', last.get(id) || TEXT.noMessages));
     button.append(avatar, info);
     button.onclick = () => {
       select(id);
@@ -86,22 +160,22 @@ function renderList() {
     list.append(button);
   }
   $('emptyList').hidden = list.childElementCount !== 0;
-  $('emptyList').querySelector('p').textContent = query ? '没有匹配的会话' : '还没有会话';
+  $('emptyList').querySelector('p').textContent = query ? TEXT.noMatch : TEXT.noChats;
 }
 
 function renderThread(switched) {
   const thread = $('thread');
   $('welcome').hidden = !!active;
   thread.hidden = $('composer').hidden = $('connection').hidden = $('copyPeer').hidden = !active;
-  $('heading').querySelector('h1').textContent = active ? short(active) : '私密消息';
+  $('heading').querySelector('h1').textContent = active ? short(active) : TEXT.defaultTitle;
   if (!active) return;
-  $('copyPeer').title = '复制好友 ID · ' + active;
-  $('connection').textContent = state.peers.includes(active) ? '已连接' : '未连接';
+  $('copyPeer').title = TEXT.copyPeerTitle + active;
+  $('connection').textContent = state.peers.includes(active) ? TEXT.connected : TEXT.disconnected;
   const messages = conversation(active);
   const bottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
   const scroll = thread.scrollTop;
   thread.replaceChildren();
-  if (!messages.length) thread.append(element('p', '已安全配对，发送第一条消息吧。', 'prompt'));
+  if (!messages.length) thread.append(element('p', TEXT.firstPrompt, 'prompt'));
   for (const m of messages) {
     thread.append(element('p', m.Text, m.From === state.id ? 'bubble mine' : 'bubble'));
   }
@@ -137,7 +211,7 @@ async function refresh() {
     if (added && dialog.open && !$('share').hidden) {
       dialog.close();
       select(added);
-      notify('已与好友配对');
+      notify(TEXT.pairedToast);
     } else if (!state.contacts.includes(active)) {
       select(state.contacts[0] || '');
     } else {
@@ -145,8 +219,7 @@ async function refresh() {
       renderThread(false);
     }
   }).catch(err => {
-    $('warning').textContent = err.message === '401' ?
-      '请使用 Aegis 启动时显示的完整链接打开页面。' : '无法连接本机 Aegis，正在重试…';
+    $('warning').textContent = err.message === '401' ? TEXT.authWarning : TEXT.offlineWarning;
     $('warning').hidden = false;
   }).finally(() => { refreshing = null; ready(); });
   return refreshing;
@@ -155,9 +228,9 @@ async function refresh() {
 async function copy(id) {
   try {
     await navigator.clipboard.writeText(id);
-    notify('设备 ID 已复制');
+    notify(TEXT.copiedToast);
   } catch {
-    window.prompt('请复制设备 ID', id);
+    window.prompt(TEXT.copyPrompt, id);
   }
 }
 $('copyMe').onclick = () => copy(state.id);
@@ -175,21 +248,21 @@ $('composer').onsubmit = async e => {
   e.preventDefault();
   const to = active, text = input.value;
   if (!to || sending || !text.trim()) return;
-  if (new TextEncoder().encode(text).length > 16384) return notify('消息不能超过 16 KiB');
+  if (new TextEncoder().encode(text).length > 16384) return notify(TEXT.tooLongToast);
   sending = true;
   input.value = '';
   ready();
   try {
     const { via } = await api('send', { to, text });
-    if (via === 'queued') notify('已在本机排队，稍后自动重试');
-    else if (via === 'mailbox') notify('已存入加密邮箱，等待好友接收');
-    else notify(via.includes('p2p-circuit') ? '已通过中继送达' : '消息已送达');
+    if (via === 'queued') notify(TEXT.queuedToast);
+    else if (via === 'mailbox') notify(TEXT.mailboxToast);
+    else notify(via.includes('p2p-circuit') ? TEXT.relayedToast : TEXT.deliveredToast);
     await refresh();
     if (active === to) $('thread').scrollTop = $('thread').scrollHeight;
   } catch {
     if (active === to) input.value = text + input.value;
     else drafts.set(to, text + (drafts.get(to) || ''));
-    notify('未确认发送结果，请先核对聊天记录');
+    notify(TEXT.sendUncertain);
   } finally {
     sending = false;
     ready();
@@ -201,9 +274,9 @@ $('sync').onclick = async () => {
   ready();
   try {
     const stats = await api('sync');
-    notify(stats.Pending ? '仍有 ' + stats.Pending + ' 条待发送' : '已同步消息');
+    notify(stats.Pending ? TEXT.syncPending(stats.Pending) : TEXT.syncedToast);
   } catch {
-    notify('同步失败，请检查连接');
+    notify(TEXT.syncFailed);
   } finally {
     syncing = false;
     await refresh();
@@ -217,7 +290,8 @@ function clearQR() {
   $('save').removeAttribute('href');
   if (qrURL) URL.revokeObjectURL(qrURL);
   qrURL = null;
-  $('picture').hidden = $('save').hidden = true;
+  inviteCode = '';
+  $('picture').hidden = $('save').hidden = $('copyCode').hidden = true;
 }
 
 function pairError(message) {
@@ -236,34 +310,69 @@ async function openPair(generate) {
   $('upload').setAttribute('aria-pressed', String(!generate));
   if (!dialog.open) dialog.showModal();
   if (!generate) return;
-  $('clock').textContent = '正在生成…';
+  $('clock').textContent = TEXT.generating;
   const version = inviteVersion;
   const expires = Date.now() + 300000;
   try {
-    const blob = await api('invite');
+    const { code, blob } = await api('invite');
     if (version !== inviteVersion) return;
+    inviteCode = code;
     qrURL = URL.createObjectURL(blob);
     $('save').href = $('picture').src = qrURL;
     $('picture').hidden = $('save').hidden = false;
+    $('copyCode').hidden = !inviteCode;
     const tick = () => {
       const left = Math.ceil((expires - Date.now()) / 1000);
       if (left <= 0) {
         clearQR();
-        $('clock').textContent = '邀请码已过期';
+        $('clock').textContent = TEXT.expired;
         $('renew').hidden = false;
         return;
       }
-      $('clock').textContent = '仅可使用一次 · ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' 后失效';
+      $('clock').textContent = TEXT.countdown(Math.floor(left / 60), String(left % 60).padStart(2, '0'));
     };
     tick();
     countdown = setInterval(tick, 1000);
   } catch {
     if (version !== inviteVersion) return;
-    $('clock').textContent = '无法生成二维码';
+    $('clock').textContent = TEXT.qrFailed;
     $('renew').hidden = false;
   }
 }
 
+$('copyCode').onclick = async () => {
+  if (!inviteCode) return;
+  try {
+    await navigator.clipboard.writeText(inviteCode);
+    notify(TEXT.codeCopiedToast);
+  } catch {
+    window.prompt(TEXT.copyCodePrompt, inviteCode);
+  }
+};
+$('pairCodeBtn').onclick = async () => {
+  const code = $('codeInput').value.trim();
+  if (!code) return;
+  $('pairError').hidden = true;
+  $('pairCodeBtn').disabled = $('choose').disabled = true;
+  try {
+    const { id } = await api('pair', code);
+    $('codeInput').value = '';
+    dialog.close();
+    await refresh();
+    select(id);
+    notify(TEXT.pairSuccess);
+  } catch {
+    pairError(TEXT.pairFailed);
+  } finally {
+    $('pairCodeBtn').disabled = $('choose').disabled = false;
+  }
+};
+$('codeInput').onkeydown = e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('pairCodeBtn').click();
+  }
+};
 $('invite').onclick = $('generate').onclick = $('renew').onclick = () => openPair(true);
 $('importQR').onclick = $('upload').onclick = $('add').onclick = () => openPair(false);
 $('dismiss').onclick = () => dialog.close();
@@ -274,25 +383,46 @@ $('file').onchange = async () => {
   if (!file) return;
   if (file.size > 4194304) {
     $('file').value = '';
-    return pairError('图片大小不能超过 4 MiB');
+    return pairError(TEXT.imgTooLarge);
   }
   $('pairError').hidden = true;
-  $('choose').disabled = true;
-  $('choose').querySelector('span').textContent = '正在配对…';
+  $('pairCodeBtn').disabled = $('choose').disabled = true;
+  $('choose').querySelector('span').textContent = TEXT.pairing;
   try {
     const { id } = await api('pair', await file.arrayBuffer());
     dialog.close();
     await refresh();
     select(id);
-    notify('配对成功');
+    notify(TEXT.pairSuccess);
   } catch {
-    pairError('配对失败，请确认双方在线并使用有效的 PNG 邀请码。');
+    pairError(TEXT.pairFailed);
   } finally {
     $('file').value = '';
-    $('choose').disabled = false;
-    $('choose').querySelector('span').textContent = '选择 PNG 图片';
+    $('pairCodeBtn').disabled = $('choose').disabled = false;
+    $('choose').querySelector('span').textContent = TEXT.choosePng;
   }
 };
+
+(async function keepAlive() {
+  if (!token) return;
+  try {
+    const response = await fetch('/api/alive', { headers: { Authorization: 'Bearer ' + token } });
+    if (response.status === 401 || response.status === 403) return;
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        while (!(await reader.read()).done) {
+          // Drain heartbeats with the same reader for the lifetime of this window.
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+  } catch {
+    // A dropped connection should reconnect before the desktop shutdown grace period.
+  }
+  setTimeout(keepAlive, 1500);
+})();
 
 ready();
 refresh();

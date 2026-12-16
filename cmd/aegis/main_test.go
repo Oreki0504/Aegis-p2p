@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -51,7 +53,7 @@ func TestDevicePairAndSend(t *testing.T) {
 		t.Fatal("overwrote an existing image")
 	}
 	file, err := os.Stat(path)
-	if err != nil || file.Mode().Perm()&0077 != 0 {
+	if err != nil || (runtime.GOOS != "windows" && file.Mode().Perm()&0077 != 0) {
 		t.Fatal("QR file is not private")
 	}
 	if _, err := alice.command(ctx, "send "+bob.h.ID().String()+" forbidden"); err == nil {
@@ -95,5 +97,79 @@ func TestExpiredInvitation(t *testing.T) {
 	}
 	if _, err := alice.pair(t.Context(), path); err == nil {
 		t.Fatal("expired QR accepted")
+	}
+}
+
+func TestBusyPairingDoesNotConsumeInvitation(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := a.h.Connect(ctx, peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	code, err := b.writeInvitation(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, busy := range []*node{a, b} {
+		busy.pairing.Lock()
+		_, err := a.pairCode(ctx, code)
+		busy.pairing.Unlock()
+		if err == nil {
+			t.Fatal("allowed overlapping pairings")
+		}
+	}
+	if _, err := a.pairCode(ctx, code); err != nil {
+		t.Fatalf("retry after a busy peer: %v", err)
+	}
+}
+
+func TestPairingRecoversLostConfirmation(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		name := "original-inviter"
+		if reverse {
+			name = "reversed-roles"
+		}
+		t.Run(name, func(t *testing.T) {
+			alice, bob := testNode(t), testNode(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			if err := alice.h.Connect(ctx, peer.AddrInfo{ID: bob.h.ID(), Addrs: bob.h.Addrs()}); err != nil {
+				t.Fatal(err)
+			}
+			// The invitation owner committed the session, but the last frame
+			// never reached the scanner. Discard it exactly at that boundary.
+			offer, err := bob.store.Offer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, err := alice.store.Initiate(bob.h.ID().String(), offer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bob.store.Accept(alice.h.ID().String(), first); err != nil {
+				t.Fatal(err)
+			}
+			scanner, owner := alice, bob
+			if reverse {
+				scanner, owner = owner, scanner
+			}
+			code, err := owner.writeInvitation(io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := scanner.pairCode(ctx, code); err != nil {
+				t.Fatalf("cannot recover missing confirmation: %v", err)
+			}
+			if _, err := scanner.pairCode(ctx, code); err == nil {
+				t.Fatal("reused recovery invitation")
+			}
+			for _, ends := range [][2]*node{{alice, bob}, {bob, alice}} {
+				via, err := ends[0].send(ctx, ends[1].h.ID().String(), "after recovery")
+				if err != nil || via == "queued" {
+					t.Fatalf("message after recovery: %q, %v", via, err)
+				}
+			}
+		})
 	}
 }

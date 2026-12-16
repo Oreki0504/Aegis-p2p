@@ -4,12 +4,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
-	_ "github.com/mattn/go-sqlite3"
+	_ "modernc.org/sqlite"
 )
 
 func device(path string) (*sql.DB, crypto.PrivKey, error) {
@@ -26,12 +25,15 @@ func device(path string) (*sql.DB, crypto.PrivKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"}
-	db, err := sql.Open("sqlite3", u.String())
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"); err != nil {
+		db.Close()
+		return nil, nil, err
+	}
 	key, err := identity(db)
 	if err != nil {
 		db.Close()

@@ -22,6 +22,8 @@ func TestWebAccess(t *testing.T) {
 		want                             int
 	}{
 		{"GET", "/", webAddr, "", "", 200},
+		{"GET", "/zh", webAddr, "", "", 200},
+		{"GET", "/icon.svg", webAddr, "", "", 200},
 		{"GET", "/api/state", webAddr, "", "", 401},
 		{"GET", "/api/state", webAddr, "", "Bearer wrong", 401},
 		{"GET", "/api/state", "example.invalid", "", "Bearer test", 403},
@@ -45,6 +47,12 @@ func TestWebAccess(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 			t.Fatal("missing security headers")
 		}
+		if tc.path == "/" && (!strings.Contains(w.Body.String(), `<html lang="en">`) || !strings.Contains(w.Body.String(), "Create Invite")) {
+			t.Fatal("root route did not serve English UI")
+		}
+		if tc.path == "/zh" && (!strings.Contains(w.Body.String(), `<html lang="zh-CN">`) || !strings.Contains(w.Body.String(), "生成邀请码")) {
+			t.Fatal("/zh route did not serve Chinese UI")
+		}
 	}
 }
 
@@ -66,6 +74,30 @@ func webRequest(t *testing.T, h http.Handler, path, media string, body []byte, w
 	return w.Body.Bytes()
 }
 
+func TestWebPairByCode(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, origin+"/api/invite", nil)
+	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	b.webHandler(webAddr, "test").ServeHTTP(w, req)
+	code := w.Header().Get("X-Aegis-Invite")
+	if w.Code != http.StatusOK || code == "" {
+		t.Fatalf("missing invitation code, status %d", w.Code)
+	}
+	alice := a.webHandler(webAddr, "test")
+	reply := webRequest(t, alice, "pair", "text/plain", []byte(code), 200)
+	var paired struct{ ID string }
+	if json.Unmarshal(reply, &paired) != nil || paired.ID != b.h.ID().String() {
+		t.Fatal("wrong pairing identity")
+	}
+	// The code and PNG represent the same single-use invitation.
+	webRequest(t, alice, "pair", "image/png", w.Body.Bytes(), 422)
+}
+
 func TestWebPairAndSend(t *testing.T) {
 	a, b := testNode(t), testNode(t)
 	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
@@ -77,6 +109,7 @@ func TestWebPairAndSend(t *testing.T) {
 		t.Fatal("empty state requires arrays")
 	}
 	webRequest(t, alice, "pair", "image/png", []byte("/tmp/fake.png"), 422)
+	webRequest(t, alice, "pair", "text/plain", []byte("aegis:1:invalid:code"), 422)
 	webRequest(t, alice, "pair", "image/png", make([]byte, maxQRSize+1), 413)
 	webRequest(t, alice, "send", "application/json", []byte("{}"), 400)
 	data := webRequest(t, bob, "invite", "", nil, 200)

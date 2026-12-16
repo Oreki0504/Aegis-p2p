@@ -27,22 +27,37 @@ type syncStats struct {
 }
 
 func (n *node) synchronize(ctx context.Context) (syncStats, error) {
-	n.delivery.Lock()
-	defer n.delivery.Unlock()
+	n.syncPass.Lock()
+	defer n.syncPass.Unlock()
 	var result syncStats
 	var pullErr error
 	if n.wan != nil {
 		result.Received, pullErr = mailbox.Pull(ctx, n.h, n.server.ID, n.store.Receive)
 	}
+	// Don't pick up an in-flight foreground send. Release the lock before
+	// doing network I/O so a slow retry can't block new messages.
+	n.delivery.Lock()
 	pending, err := n.store.Pending()
+	n.delivery.Unlock()
 	if err != nil {
 		return result, err
 	}
 	result.Pending = len(pending)
-	for _, env := range pending {
+	start := 0
+	for i, env := range pending {
+		if env.ID == n.nextRetry {
+			start = i
+			break
+		}
+	}
+	for offset := range pending {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		i := (start + offset) % len(pending)
+		env := pending[i]
+		// If this attempt exhausts the pass, resume at the next message.
+		n.nextRetry = pending[(i+1)%len(pending)].ID
 		via, err := n.dispatch(ctx, env)
 		if err != nil {
 			return result, err
@@ -52,6 +67,7 @@ func (n *node) synchronize(ctx context.Context) (syncStats, error) {
 			result.Forwarded++
 		}
 	}
+	n.nextRetry = ""
 	return result, pullErr
 }
 
