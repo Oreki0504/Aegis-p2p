@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -199,7 +200,11 @@ func isInteractiveLaunch() bool {
 		return false
 	}
 	fi, err := os.Stdin.Stat()
-	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
+	if err != nil {
+		// Explorer starts a Windows GUI executable without standard handles.
+		return runtime.GOOS == "windows"
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
 }
 
 func resolveInfra(value string, explicit, serve bool) string {
@@ -264,7 +269,7 @@ func run() error {
 	if desktopMode {
 		*web = true
 		*lan = true
-		autoQuitOnClose = *desktop || hideTransientConsole()
+		autoQuitOnClose = *desktop || desktopOwnsProcess()
 		if !autoQuitOnClose {
 			log.Printf("Aegis desktop node #%d starting (database: %s, LAN mDNS enabled)", autoSlot, *path)
 		}
@@ -363,6 +368,9 @@ func run() error {
 	return input.Err()
 }
 func main() {
+	if !isInteractiveLaunch() {
+		attachParentConsole()
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}

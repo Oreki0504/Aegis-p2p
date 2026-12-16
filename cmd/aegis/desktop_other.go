@@ -28,7 +28,9 @@ func tryLockFile(lockPath string) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-func hideTransientConsole() bool {
+func attachParentConsole() {}
+
+func desktopOwnsProcess() bool {
 	return false
 }
 
