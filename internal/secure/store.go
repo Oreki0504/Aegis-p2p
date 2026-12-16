@@ -24,6 +24,7 @@ func New(db *sql.DB, self string) (*Store, error) {
 	_, err := db.Exec(`
         CREATE TABLE IF NOT EXISTS olm_account (singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT NOT NULL, state BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS olm_contacts (peer TEXT PRIMARY KEY, active BOOLEAN NOT NULL, state BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS contact_aliases (peer TEXT PRIMARY KEY, alias TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pairing_replies (peer TEXT PRIMARY KEY, reply BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS messages (
             sender TEXT NOT NULL, recipient TEXT NOT NULL, id TEXT NOT NULL,

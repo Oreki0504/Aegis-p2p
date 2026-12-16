@@ -21,6 +21,7 @@
     <symbol id="chat" viewBox="0 0 24 24"><path d="M4 16a9 9 0 1 1 4 4l-5 1zM8 10h8m-8 4h5"/></symbol>
     <symbol id="device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4c0-1-.6-1.5-1.6-1.5H5C4 2.5 3 3 3 4v10q0 1.5 2 1.5"/></symbol>
+    <symbol id="pencil" viewBox="0 0 24 24"><path d="m15 5 4 4M4 16l13-13a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1z"/></symbol>
     <symbol id="lock" viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
     <symbol id="reload" viewBox="0 0 24 24"><path d="M20 5v5h-5m5 0a8.5 8.5 0 0 0-16-1m0 10v-5h5m-5 0a8.5 8.5 0 0 0-16 1"/></symbol>
     <symbol id="qr" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm11-1h3v3h-3zm7 0v3m-7 4h3m4 0h-.1"/></symbol>
@@ -38,7 +39,7 @@
         <div class="row"><h2>Contacts</h2>
           <button class="icon" id="add" title="Add contact" aria-label="Add contact"><svg><use href="#plus"/></svg></button>
         </div>
-        <label class="find"><svg><use href="#search"/></svg><input type="search" id="filter" aria-label="Search contacts" placeholder="Filter..."></label>
+        <label class="find"><svg><use href="#search"/></svg><input type="search" id="filter" aria-label="Search contacts" placeholder="Name or device ID"></label>
         <nav id="list" aria-label="Paired contacts"></nav>
         <div id="emptyList"><svg><use href="#chat"/></svg><p>No active sessions</p></div>
       </section>
@@ -53,6 +54,7 @@
       <header class="bar">
         <button class="icon mobile" id="show" aria-label="Open sidebar" aria-controls="sidebar"><svg><use href="#menu"/></svg></button>
         <div id="heading"><h1>Direct Session</h1><small id="connection" hidden></small></div>
+        <button class="icon" id="editAlias" aria-label="Edit nickname" title="Edit nickname" hidden><svg><use href="#pencil"/></svg></button>
         <button class="icon" id="copyPeer" aria-label="Copy contact ID" title="Copy contact ID" hidden><svg><use href="#copy"/></svg></button>
         <span class="secure"><svg><use href="#lock"/></svg><span>Olm E2EE</span></span>
         <a class="lang" href="/zh" title="Switch to Chinese UI" aria-label="Switch to Chinese UI">ZH</a>
@@ -79,6 +81,20 @@
       </form>
     </main>
   </div>
+  <dialog id="aliasDialog" aria-labelledby="aliasTitle">
+    <form id="aliasForm">
+      <h2 id="aliasTitle">Contact nickname</h2>
+      <label for="aliasInput">Nickname</label>
+      <input id="aliasInput" type="text" autocomplete="off" dir="auto" autofocus aria-describedby="aliasHint aliasError" placeholder="Leave blank to remove">
+      <small id="aliasHint">Only you can see this name on this device. Up to 32 characters.</small>
+      <p id="aliasError" role="alert" hidden></p>
+      <div class="peerID">Device ID<code id="aliasPeer"></code></div>
+      <footer class="actions">
+        <button id="aliasCancel" type="button">Cancel</button>
+        <button id="aliasSave" class="primary" type="submit">Save</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="pairing" aria-labelledby="pairTitle">
     <header class="row"><h2 id="pairTitle">Pair Device</h2><button class="icon" id="dismiss" aria-label="Close"><svg><use href="#close"/></svg></button></header>
     <div class="switch">

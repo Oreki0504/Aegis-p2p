@@ -2,9 +2,10 @@
 
 const $ = id => document.getElementById(id);
 const dialog = $('pairing');
+const aliasDialog = $('aliasDialog');
 const input = $('text');
 const drafts = new Map();
-let state = { id: '', peers: [], contacts: [], messages: [] };
+let state = { id: '', peers: [], contacts: [], messages: [], aliases: {} };
 let active = '', sending = false, syncing = false, refreshing, toastTimer;
 let qrURL, inviteCode = '', countdown, inviteVersion = 0;
 
@@ -14,6 +15,10 @@ const TEXT = document.documentElement.lang.startsWith('zh') ? {
   noChats: '暂无会话',
   defaultTitle: '点对点会话',
   copyPeerTitle: '复制好友 ID · ',
+  aliasInvalid: '请输入单行备注，最多 32 个字符。',
+  aliasFailed: '保存失败，请检查本机连接后重试。',
+  aliasSaved: '备注已保存',
+  aliasRemoved: '备注已清除',
   connected: '已连接',
   disconnected: '未连接',
   firstPrompt: '已安全配对，发送第一条消息吧。',
@@ -48,6 +53,10 @@ const TEXT = document.documentElement.lang.startsWith('zh') ? {
   noChats: 'No active sessions',
   defaultTitle: 'Direct Session',
   copyPeerTitle: 'Copy contact ID · ',
+  aliasInvalid: 'Use one line of up to 32 characters.',
+  aliasFailed: 'Could not save. Check your connection to Aegis and try again.',
+  aliasSaved: 'Nickname saved',
+  aliasRemoved: 'Nickname removed',
   connected: 'Connected',
   disconnected: 'Offline',
   firstPrompt: 'Paired securely. Send your first message.',
@@ -120,6 +129,27 @@ function short(id) {
   return id.slice(0, 6) + '…' + id.slice(-7);
 }
 
+// Labels are local to this database. Always address messages and drafts by peer ID.
+function contactName(id) {
+  const alias = state.aliases[id];
+  if (!alias) return short(id);
+  return duplicateNames.has(alias) ? id.slice(-6) + ' · ' + alias : alias;
+}
+
+const duplicateNames = new Set();
+function indexAliases() {
+  duplicateNames.clear();
+  const seen = new Set();
+  for (const name of Object.values(state.aliases)) {
+    if (seen.has(name)) duplicateNames.add(name);
+    seen.add(name);
+  }
+}
+
+function matchesContact(id, query) {
+  return [contactName(id), id, short(id)].some(value => value.toLowerCase().includes(query));
+}
+
 function sidebar(open) {
   $('sidebar').classList.toggle('open', open);
   $('shade').hidden = !open;
@@ -129,7 +159,7 @@ function sidebar(open) {
 $('show').onclick = () => sidebar(true);
 $('hide').onclick = $('shade').onclick = () => sidebar(false);
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !dialog.open) sidebar(false);
+  if (e.key === 'Escape' && !dialog.open && !aliasDialog.open) sidebar(false);
 });
 
 function conversation(id) {
@@ -137,19 +167,22 @@ function conversation(id) {
 }
 
 function renderList() {
+  indexAliases();
   const query = $('filter').value.toLowerCase().trim();
   const list = $('list');
   list.replaceChildren();
   const last = new Map();
   for (const m of state.messages) last.set(m.From === state.id ? m.To : m.From, m.Text);
   for (const id of state.contacts) {
-    if (!id.toLowerCase().includes(query) && !short(id).toLowerCase().includes(query)) continue;
+    if (!matchesContact(id, query)) continue;
     const button = element('button', '', 'contact' + (id === active ? ' selected' : ''));
-    button.title = id;
+    button.title = state.aliases[id] ? state.aliases[id] + ' · ' + id : id;
     button.setAttribute('aria-pressed', String(id === active));
-    const avatar = element('span', id.slice(-2).toUpperCase(), 'avatar');
+    const alias = state.aliases[id];
+    const avatar = element('span', (alias ? [...alias][0] : id.slice(-2)).toUpperCase(), 'avatar');
+    avatar.setAttribute('aria-hidden', 'true');
     avatar.classList.toggle('online', state.peers.includes(id));
-    const info = element('div', short(id));
+    const info = element('div', contactName(id));
     info.append(element('small', last.get(id) || TEXT.noMessages));
     button.append(avatar, info);
     button.onclick = () => {
@@ -166,8 +199,10 @@ function renderList() {
 function renderThread(switched) {
   const thread = $('thread');
   $('welcome').hidden = !!active;
-  thread.hidden = $('composer').hidden = $('connection').hidden = $('copyPeer').hidden = !active;
-  $('heading').querySelector('h1').textContent = active ? short(active) : TEXT.defaultTitle;
+  thread.hidden = $('composer').hidden = $('connection').hidden = $('copyPeer').hidden = $('editAlias').hidden = !active;
+  const heading = $('heading').querySelector('h1');
+  heading.textContent = active ? contactName(active) : TEXT.defaultTitle;
+  heading.title = active;
   if (!active) return;
   $('copyPeer').title = TEXT.copyPeerTitle + active;
   $('connection').textContent = state.peers.includes(active) ? TEXT.connected : TEXT.disconnected;
@@ -195,6 +230,7 @@ function ready() {
   const offline = !$('warning').hidden || !state.id;
   for (const id of ['invite', 'importQR', 'add', 'copyMe']) $(id).disabled = offline;
   $('sync').disabled = offline || syncing;
+  $('editAlias').disabled = offline || !active;
   $('sendButton').disabled = offline || sending || !input.value.trim();
 }
 
@@ -235,6 +271,49 @@ async function copy(id) {
 }
 $('copyMe').onclick = () => copy(state.id);
 $('copyPeer').onclick = () => copy(active);
+$('editAlias').onclick = () => {
+  if (!active) return;
+  $('aliasPeer').textContent = active;
+  $('aliasInput').value = state.aliases[active] || '';
+  $('aliasError').hidden = true;
+  aliasDialog.showModal();
+  $('aliasInput').select();
+};
+$('aliasCancel').onclick = () => aliasDialog.close();
+aliasDialog.oncancel = e => {
+  if ($('aliasSave').disabled) e.preventDefault();
+};
+$('aliasInput').oninput = () => { $('aliasError').hidden = true; };
+$('aliasForm').onsubmit = async e => {
+  e.preventDefault();
+  if ($('aliasSave').disabled) return;
+  const id = $('aliasPeer').textContent;
+  const alias = $('aliasInput').value.trim();
+  const error = $('aliasError');
+  error.hidden = true;
+  if ([...alias].length > 32) {
+    error.textContent = TEXT.aliasInvalid;
+    error.hidden = false;
+    return;
+  }
+  $('aliasSave').disabled = $('aliasCancel').disabled = $('aliasInput').readOnly = true;
+  try {
+    await api('alias', { id, alias });
+    // Let any older poll finish before applying the successful change.
+    if (refreshing) await refreshing;
+    if (alias) state.aliases[id] = alias;
+    else delete state.aliases[id];
+    renderList();
+    renderThread(false);
+    aliasDialog.close();
+    notify(alias ? TEXT.aliasSaved : TEXT.aliasRemoved);
+  } catch (err) {
+    error.textContent = err.message === '400' ? TEXT.aliasInvalid : TEXT.aliasFailed;
+    error.hidden = false;
+  } finally {
+    $('aliasSave').disabled = $('aliasCancel').disabled = $('aliasInput').readOnly = false;
+  }
+};
 $('filter').oninput = renderList;
 input.oninput = ready;
 input.onkeydown = e => {

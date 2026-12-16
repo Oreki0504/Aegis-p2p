@@ -71,7 +71,7 @@ input::placeholder { color: #94a3b8 }
 }
 .contact:hover { background: #e2e8f066; border-color: transparent }
 .contact.selected { background: var(--bg); border-color: var(--line); box-shadow: 0 1px 2px #0f172a0a; color: var(--ink) }
-.contact div { min-width: 0; flex: 1 }
+.contact div { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .contact small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px }
 #emptyList { text-align: center; margin: auto 0; padding-bottom: 20px; font-size: 12.5px; color: var(--muted) }
 #emptyList svg { width: 22px; height: 22px; opacity: .55; margin-bottom: 5px; stroke-width: 1.5 }
@@ -100,6 +100,7 @@ main { min-width: 0; background: var(--bg) }
 #heading { display: flex; align-items: baseline; gap: 8px; min-width: 0 }
 h1 { font-size: 14.5px; line-height: 1.3; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #connection { font-size: 12px; color: var(--muted) }
+#editAlias + #copyPeer { margin-left: -5px }
 small { color: var(--muted) }
 .secure {
   font-size: 12px; color: var(--muted); gap: 5px; margin-left: auto;
@@ -163,7 +164,15 @@ dialog small { display: block; margin-top: 14px; font-size: 11.5px; color: var(-
 .pasteRow { display: flex; gap: 6px; margin-top: 12px }
 .pasteRow input { color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px }
 .pasteRow input:focus { border-color: var(--accent); background: var(--bg) }
-#pairError { color: #dc2626; font-weight: 500 }
+#pairError, #aliasError { color: #b91c1c; font-weight: 500 }
+#aliasForm label { display: block; margin: 18px 0 6px; font-size: 13px; font-weight: 600 }
+#aliasInput { padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 14px }
+#aliasInput:focus { border-color: var(--accent); box-shadow: 0 0 0 2px #2563eb1a }
+#aliasHint { margin-top: 6px; font-size: 12px }
+.peerID { margin: 18px 0; font-size: 12px; color: var(--muted) }
+.peerID code { display: block; margin-top: 4px; color: var(--ink); user-select: all; overflow-wrap: anywhere }
+#aliasForm .actions { justify-content: flex-end }
+#aliasForm button { min-width: 76px }
 
 #toast {
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
@@ -171,6 +180,10 @@ dialog small { display: block; margin-top: 14px; font-size: 11.5px; color: var(-
   font-size: 12.5px; width: max-content; max-width: 90vw; box-shadow: 0 6px 20px #0f172a2e;
 }
 
+@media (min-width: 561px) and (max-width: 680px) {
+  .secure span { display: none }
+  .bar { padding: 0 10px; gap: 5px }
+}
 @media (max-width: 560px) {
   .mobile:not([hidden]) { display: inline-flex !important }
   .shell { display: flex }

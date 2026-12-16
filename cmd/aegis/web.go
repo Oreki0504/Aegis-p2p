@@ -16,8 +16,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"aegis/internal/secure"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 //go:embed web/*
@@ -121,6 +124,11 @@ func (n *node) webHandlerWithLifecycle(addr, token string, onAllClosed func()) h
 			http.Error(w, "Cannot read contacts", 500)
 			return
 		}
+		aliases, err := n.store.Aliases()
+		if err != nil {
+			http.Error(w, "Cannot read aliases", 500)
+			return
+		}
 		messages, err := n.store.History()
 		if err != nil {
 			http.Error(w, "Cannot read messages", 500)
@@ -133,10 +141,46 @@ func (n *node) webHandlerWithLifecycle(addr, token string, onAllClosed func()) h
 		if contacts == nil {
 			contacts = []string{}
 		}
+		if aliases == nil {
+			aliases = map[string]string{}
+		}
 		if messages == nil {
 			messages = []secure.Message{}
 		}
-		json.NewEncoder(w).Encode(map[string]any{"id": n.h.ID().String(), "contacts": contacts, "peers": peers, "messages": messages})
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": n.h.ID().String(), "contacts": contacts, "aliases": aliases,
+			"peers": peers, "messages": messages,
+		})
+	})
+	mux.HandleFunc("POST /api/alias", func(w http.ResponseWriter, r *http.Request) {
+		data, ok := readBody(w, r, "application/json", 4<<10)
+		if !ok {
+			return
+		}
+		var req struct {
+			ID    string
+			Alias *string // Omitted and null values must never clear a saved alias.
+		}
+		if !utf8.Valid(data) || json.Unmarshal(data, &req) != nil || req.Alias == nil {
+			http.Error(w, "Invalid alias request", http.StatusBadRequest)
+			return
+		}
+		id, err := peer.Decode(req.ID)
+		if err != nil || id.String() != req.ID {
+			http.Error(w, "Invalid peer ID", http.StatusBadRequest)
+			return
+		}
+		err = n.store.SetAlias(req.ID, *req.Alias)
+		switch {
+		case errors.Is(err, secure.ErrInvalidAlias):
+			http.Error(w, "Invalid alias", http.StatusBadRequest)
+		case errors.Is(err, secure.ErrUnknownContact):
+			http.Error(w, "Unknown contact", http.StatusNotFound)
+		case err != nil:
+			http.Error(w, "Cannot save alias", http.StatusInternalServerError)
+		default:
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		}
 	})
 	mux.HandleFunc("POST /api/invite", func(w http.ResponseWriter, r *http.Request) {
 		var image bytes.Buffer

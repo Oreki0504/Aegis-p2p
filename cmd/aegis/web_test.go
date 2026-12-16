@@ -34,6 +34,10 @@ func TestWebAccess(t *testing.T) {
 		{"POST", "/api/invite", webAddr, origin, "", 401},
 		{"POST", "/api/invite", webAddr, "https://example.invalid", "Bearer test", 403},
 		{"POST", "/api/pair", webAddr, origin, "Bearer test", 415},
+		{"GET", "/api/alias", webAddr, "", "Bearer test", 405},
+		{"POST", "/api/alias", webAddr, origin, "", 401},
+		{"POST", "/api/alias", webAddr, "https://example.invalid", "Bearer test", 403},
+		{"POST", "/api/alias", webAddr, origin, "Bearer test", 415},
 	} {
 		req := httptest.NewRequest(tc.method, origin+tc.path, nil)
 		req.Host = tc.host
@@ -146,4 +150,76 @@ func TestWebPairAndSend(t *testing.T) {
 			t.Fatal("incorrect received message")
 		}
 	}
+}
+
+func TestWebLocalAlias(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	alice, bob := a.webHandler(webAddr, "test"), b.webHandler(webAddr, "test")
+	id := b.h.ID().String()
+	checkState := func(h http.Handler, contact, alias string) {
+		t.Helper()
+		var state struct {
+			Contacts []string
+			Aliases  map[string]string
+		}
+		if err := json.Unmarshal(webRequest(t, h, "state", "", nil, 200), &state); err != nil {
+			t.Fatal(err)
+		}
+		if state.Aliases == nil || state.Contacts == nil {
+			t.Fatal("expected aliases object and contacts array")
+		}
+		if contact == "" && len(state.Contacts) != 0 ||
+			contact != "" && (len(state.Contacts) != 1 || state.Contacts[0] != contact) {
+			t.Fatalf("unexpected contact IDs: %v", state.Contacts)
+		}
+		if alias == "" && len(state.Aliases) != 0 ||
+			alias != "" && (len(state.Aliases) != 1 || state.Aliases[contact] != alias) {
+			t.Fatalf("unexpected aliases: %v", state.Aliases)
+		}
+	}
+	setAlias := func(alias string, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"id": id, "alias": alias})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := webRequest(t, alice, "alias", "application/json; charset=utf-8", body, want)
+		if want == 200 {
+			var result struct{ OK bool }
+			if json.Unmarshal(reply, &result) != nil || !result.OK {
+				t.Fatalf("unexpected alias response: %s", reply)
+			}
+		}
+	}
+
+	checkState(alice, "", "")
+	setAlias("not paired", 404)
+	qr := webRequest(t, bob, "invite", "", nil, 200)
+	webRequest(t, alice, "pair", "image/png", qr, 200)
+	setAlias("小明 👋", 200)
+	checkState(alice, id, "小明 👋")
+	checkState(bob, a.h.ID().String(), "")
+
+	for _, body := range []string{
+		`{"id":"` + id + `"}`,
+		`{"id":"` + id + `","alias":null}`,
+		`{"id":"` + id + `","alias":123}`,
+		`{"id":"` + id + `","alias":"` + "\xff" + `"}`,
+		`{"alias":"missing ID"}`,
+		`{"id":"invalid","alias":"wrong ID"}`,
+		`{"id":`,
+	} {
+		webRequest(t, alice, "alias", "application/json", []byte(body), 400)
+	}
+	webRequest(t, alice, "alias", "application/json", make([]byte, 4097), 413)
+	setAlias(strings.Repeat("字", 33), 400)
+	setAlias("line\nbreak", 400)
+	checkState(alice, id, "小明 👋")
+	setAlias("Bob", 200)
+	checkState(alice, id, "Bob")
+	setAlias("", 200)
+	checkState(alice, id, "")
 }
