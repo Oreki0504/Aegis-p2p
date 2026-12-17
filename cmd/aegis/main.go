@@ -51,7 +51,9 @@ type node struct {
 func (n *node) open(ctx context.Context, id peer.ID, proto protocol.ID) (network.Stream, error) {
 	var s network.Stream
 	var err error
-	if n.wan != nil {
+	if n.wan != nil && proto == pairProtocol {
+		s, err = n.wan.OpenWithDiscovery(ctx, id, proto)
+	} else if n.wan != nil {
 		s, err = n.wan.Open(ctx, id, proto)
 	} else {
 		s, err = n.h.NewStream(ctx, id, proto)

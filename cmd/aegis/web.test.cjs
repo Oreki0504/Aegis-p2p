@@ -53,13 +53,14 @@ test('the window keeps one heartbeat open and reconnects only after it ends', as
 const alice = '12D3KoAlpha1234567', bob = '12D3KoBravo7654321';
 const submit = { preventDefault() {} };
 
-async function contactsUI(aliases, saveStatus = 200) {
+async function contactsUI(aliases, saveStatus = 200, options = {}) {
   const writes = [], copied = [];
+  let poll;
   const elements = new Map();
   function element() {
     return {
       value: '', children: [], classList: { add() {}, toggle() {} },
-      setAttribute() {}, focus() {}, select() {},
+      setAttribute() {}, removeAttribute() {}, focus() {}, select() {},
       showModal() { this.open = true; }, close() { this.open = false; },
       querySelector(key) { return this[key] ??= {}; },
       replaceChildren() { this.children = []; },
@@ -73,16 +74,18 @@ async function contactsUI(aliases, saveStatus = 200) {
   }
   $('me').parentElement = { previousElementSibling: element() };
   vm.runInNewContext(app, {
-    document: { documentElement: { lang: 'en' }, getElementById: $, createElement: element, addEventListener() {} },
+    document: { documentElement: { lang: options.lang || 'en' }, getElementById: $, createElement: element, addEventListener() {} },
     location: { hash: '' }, sessionStorage: { getItem: () => 'test' },
-    TextEncoder, setTimeout() {}, clearTimeout() {}, setInterval() {},
+    TextEncoder, ArrayBuffer, setTimeout() {}, clearTimeout() {}, clearInterval() {},
+    setInterval(fn, ms) { if (ms === 2000) poll = fn; },
     navigator: { clipboard: { writeText: text => copied.push(text) } },
-    fetch: async (path, options) => {
+    fetch: async (path, request) => {
       if (path === '/api/alive') return new Promise(() => {});
       if (path === '/api/state') return Response.json({
-        id: 'local', contacts: [alice, bob], aliases, peers: [], messages: [],
+        id: 'local', contacts: [alice, bob], aliases, peers: [], messages: [], relay: options.relay,
       });
-      writes.push([path, JSON.parse(options.body)]);
+      if (path === '/api/pair') return options.pair(request);
+      writes.push([path, JSON.parse(request.body)]);
       return Response.json({ via: 'queued' }, { status: saveStatus });
     },
   });
@@ -92,8 +95,77 @@ async function contactsUI(aliases, saveStatus = 200) {
     $('aliasInput').value = value;
     return $('aliasForm').onsubmit(submit);
   };
-  return { $, labels, save, writes, copied, heading: $('heading').querySelector('h1') };
+  return { $, labels, save, writes, copied, poll, heading: $('heading').querySelector('h1') };
 }
+
+test('relay state follows polling without blocking pairing on a LAN', async () => {
+  const options = { relay: 'connecting', pair: () => Response.json({ id: bob }) };
+  const { $, poll, heading } = await contactsUI({}, 200, options);
+  await $('importQR').onclick();
+  assert.match($('relayStatus').textContent, /Connecting/);
+  for (const [relay, label] of [['ready', /Relay ready/], ['direct', /direct/], ['unavailable', /unavailable/], ['off', /LAN-only/]]) {
+    options.relay = relay;
+    poll();
+    await flush();
+    assert.equal($('relayStatus').hidden, false);
+    assert.match($('relayStatus').textContent, label);
+  }
+  $('codeInput').value = 'example';
+  await $('pairCodeBtn').onclick();
+  assert.equal($('pairing').open, false);
+  assert.equal($('codeInput').value, '');
+  assert.match(heading.textContent, /7654321/);
+});
+
+test('pasted invites show actionable errors, restore the controls and never display server text', async () => {
+  let reason = 'peer_unregistered';
+  const requests = [];
+  const { $ } = await contactsUI({}, 200, {
+    relay: 'ready',
+    pair(request) {
+      requests.push([request.headers['Content-Type'], request.body]);
+      return Response.json({ error: reason }, { status: 422 });
+    },
+  });
+  await $('importQR').onclick();
+  $('codeInput').value = ' example ';
+  $('pairCodeBtn').textContent = 'Pair';
+  const pending = $('pairCodeBtn').onclick();
+  assert.equal($('pairCodeBtn').textContent, 'Pairing...');
+  assert.equal($('choose').disabled, true);
+  await pending;
+  assert.deepEqual(requests, [['text/plain', 'example']]);
+  assert.match($('pairError').textContent, /versions match.*Relay ready/);
+  assert.equal($('pairCodeBtn').textContent, 'Pair');
+  assert.equal($('choose').disabled, false);
+  assert.equal($('codeInput').readOnly, false);
+  assert.equal($('pairing').open, true);
+  for (reason of ['__proto__', 'private data', ['busy']]) {
+    await $('pairCodeBtn').onclick();
+    assert.match($('pairError').textContent, /^Pairing failed/);
+  }
+});
+
+test('a PNG invite uses the same localized pairing diagnostics as a pasted code', async () => {
+  const types = [];
+  const { $ } = await contactsUI({}, 200, {
+    lang: 'zh-CN', relay: 'ready',
+    pair(request) {
+      types.push(request.headers['Content-Type']);
+      return Response.json({ error: 'incompatible' }, { status: 422 });
+    },
+  });
+  await $('importQR').onclick();
+  assert.match($('relayStatus').textContent, /中继已就绪/);
+  $('file').files = [{ size: 4, arrayBuffer: async () => new ArrayBuffer(4) }];
+  await $('file').onchange();
+  const message = $('pairError').textContent;
+  assert.match(message, /协议不兼容/);
+  $('codeInput').value = 'example';
+  await $('pairCodeBtn').onclick();
+  assert.equal($('pairError').textContent, message);
+  assert.deepEqual(types, ['image/png', 'text/plain']);
+});
 
 test('editing and clearing a nickname updates the conversation and searchable contact list', async () => {
   const { $, labels, save, writes, heading } = await contactsUI({ [alice]: 'Old' });

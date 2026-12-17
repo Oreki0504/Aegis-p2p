@@ -2,14 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"aegis/internal/secure"
+	"aegis/internal/transport"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 )
 
 const webAddr = "127.0.0.1:8123"
@@ -102,6 +111,152 @@ func TestWebPairByCode(t *testing.T) {
 	webRequest(t, alice, "pair", "image/png", w.Body.Bytes(), 422)
 }
 
+func expectPairError(t *testing.T, h http.Handler, media string, body []byte, want string) {
+	t.Helper()
+	reply := webRequest(t, h, "pair", media, body, http.StatusUnprocessableEntity)
+	var result map[string]string
+	if json.Unmarshal(reply, &result) != nil || len(result) != 1 || result["error"] != want {
+		t.Fatalf("expected only pairing error %q, got %q", want, result["error"])
+	}
+}
+
+func webInviteCode(t *testing.T, n *node) []byte {
+	t.Helper()
+	code, err := n.writeInvitation(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(code)
+}
+
+func TestWebPairInputAndDiscoveryErrors(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	alice := a.webHandler(webAddr, "test")
+	var state struct{ Relay string }
+	if json.Unmarshal(webRequest(t, alice, "state", "", nil, 200), &state) != nil || state.Relay != "off" {
+		t.Fatal("a LAN-only node must report the relay as off")
+	}
+	bad := "aegis:1:" + b.h.ID().String() + ":" + strings.Repeat("!", 43)
+	expectPairError(t, alice, "text/plain", []byte(bad), "invalid_invite")
+	var large bytes.Buffer
+	if err := png.Encode(&large, image.NewGray(image.Rect(0, 0, 2049, 1))); err != nil {
+		t.Fatal(err)
+	}
+	expectPairError(t, alice, "image/png", large.Bytes(), "invalid_invite")
+	expectPairError(t, alice, "text/plain", webInviteCode(t, a), "own_invite")
+
+	// Neither mDNS nor a rendezvous server has supplied an address.
+	code := webInviteCode(t, b)
+	start := time.Now()
+	expectPairError(t, alice, "text/plain", code, "lan_only")
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("LAN-only failure took %v without a known address", elapsed)
+	}
+}
+
+func TestWebPairIncompatiblePeer(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	b.h.RemoveStreamHandler(pairProtocol)
+	b.h.SetStreamHandler("/aegis/pair/1", b.accept)
+	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	expectPairError(t, a.webHandler(webAddr, "test"), "text/plain", webInviteCode(t, b), "incompatible")
+}
+
+func TestWebPairThroughLateRelayReservation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	a, b := testNode(t), testNode(t)
+	server, err := transport.New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	r, err := relay.New(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	info := peer.AddrInfo{ID: server.ID(), Addrs: server.Addrs()}
+	// The first lookup and circuit attempt see no registration. The
+	// inviter reserves on the second lookup. Neither side is given a
+	// usable direct address, even after the directory catches up.
+	var lookups atomic.Int32
+	joined := make(chan *transport.WAN, 1)
+	server.SetStreamHandler("/aegis/rendezvous/1.0.0", func(s network.Stream) {
+		defer s.Close()
+		var target string
+		if json.NewDecoder(s).Decode(&target) != nil {
+			return
+		}
+		address := ""
+		if target == "" {
+			address = s.Conn().RemoteMultiaddr().String()
+		} else if count := lookups.Add(1); count >= 2 {
+			if count == 2 {
+				w, err := transport.Join(ctx, b.h, info)
+				if err != nil || w.Status() != "ready" {
+					t.Errorf("late reservation: %v, status %s", err, w.Status())
+					return
+				}
+				joined <- w
+			}
+			address = "/ip4/127.0.0.1/udp/0/quic-v1"
+		}
+		json.NewEncoder(s).Encode(address)
+	})
+	a.wan, err = transport.Join(ctx, a.h, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.wan.Status() != "ready" {
+		t.Fatal("scanner did not reserve a circuit")
+	}
+	alice := a.webHandler(webAddr, "test")
+	webRequest(t, alice, "pair", "text/plain", webInviteCode(t, b), 200)
+	if lookups.Load() < 2 || a.h.Network().Connectedness(b.h.ID()) != network.Limited {
+		t.Fatal("pairing did not recover over a relay")
+	}
+	b.wan = <-joined
+	for _, ends := range [][2]*node{{a, b}, {b, a}} {
+		via, err := ends[0].send(ctx, ends[1].h.ID().String(), "relay test")
+		if err != nil || !strings.Contains(via, "p2p-circuit") {
+			t.Fatalf("relay delivery: %q, %v", via, err)
+		}
+	}
+}
+
+func TestWebPairHandshakeErrors(t *testing.T) {
+	a, b := testNode(t), testNode(t)
+	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	alice, bob := a.webHandler(webAddr, "test"), b.webHandler(webAddr, "test")
+	old := webInviteCode(t, b)
+	expired := webInviteCode(t, b)
+	expectPairError(t, alice, "text/plain", old, "rejected")
+	b.inv.Lock()
+	b.inv.until = time.Now().Add(-time.Minute)
+	b.inv.Unlock()
+	expectPairError(t, alice, "text/plain", expired, "rejected")
+
+	code := webInviteCode(t, b)
+	for _, busy := range []*node{a, b} {
+		func() {
+			busy.pairing.Lock()
+			defer busy.pairing.Unlock()
+			expectPairError(t, alice, "text/plain", code, "busy")
+		}()
+	}
+	// Busy peers must leave the code usable. A fresh invitation after success
+	// must never overwrite the existing session, even when roles are swapped.
+	webRequest(t, alice, "pair", "text/plain", code, 200)
+	expectPairError(t, alice, "text/plain", webInviteCode(t, b), "already_paired")
+	expectPairError(t, bob, "text/plain", webInviteCode(t, a), "already_paired")
+}
+
 func TestWebPairAndSend(t *testing.T) {
 	a, b := testNode(t), testNode(t)
 	if err := a.h.Connect(t.Context(), peer.AddrInfo{ID: b.h.ID(), Addrs: b.h.Addrs()}); err != nil {
@@ -112,8 +267,8 @@ func TestWebPairAndSend(t *testing.T) {
 	if !bytes.Contains(state, []byte(`"contacts":[]`)) || !bytes.Contains(state, []byte(`"messages":[]`)) {
 		t.Fatal("empty state requires arrays")
 	}
-	webRequest(t, alice, "pair", "image/png", []byte("/tmp/fake.png"), 422)
-	webRequest(t, alice, "pair", "text/plain", []byte("aegis:1:invalid:code"), 422)
+	expectPairError(t, alice, "image/png", []byte("/tmp/fake.png"), "invalid_invite")
+	expectPairError(t, alice, "text/plain", []byte("aegis:1:invalid:code"), "invalid_invite")
 	webRequest(t, alice, "pair", "image/png", make([]byte, maxQRSize+1), 413)
 	webRequest(t, alice, "send", "application/json", []byte("{}"), 400)
 	data := webRequest(t, bob, "invite", "", nil, 200)

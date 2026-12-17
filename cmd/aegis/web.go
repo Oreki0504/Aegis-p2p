@@ -149,7 +149,7 @@ func (n *node) webHandlerWithLifecycle(addr, token string, onAllClosed func()) h
 		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"id": n.h.ID().String(), "contacts": contacts, "aliases": aliases,
-			"peers": peers, "messages": messages,
+			"peers": peers, "messages": messages, "relay": n.wan.Status(),
 		})
 	})
 	mux.HandleFunc("POST /api/alias", func(w http.ResponseWriter, r *http.Request) {
@@ -195,26 +195,29 @@ func (n *node) webHandlerWithLifecycle(addr, token string, onAllClosed func()) h
 	})
 	mux.HandleFunc("POST /api/pair", func(w http.ResponseWriter, r *http.Request) {
 		media, _, mErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		var id string
+		var err error
 		if mErr == nil && media == "text/plain" {
 			data, ok := readBody(w, r, "text/plain", 512)
 			if !ok {
 				return
 			}
-			id, err := n.pairCode(r.Context(), string(data))
-			if err != nil {
-				http.Error(w, "Pairing failed", 422)
+			id, err = n.pairCode(r.Context(), string(data))
+		} else {
+			data, ok := readBody(w, r, "image/png", maxQRSize)
+			if !ok {
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]string{"id": id})
-			return
+			id, err = n.pairQR(r.Context(), bytes.NewReader(data))
 		}
-		data, ok := readBody(w, r, "image/png", maxQRSize)
-		if !ok {
-			return
-		}
-		id, err := n.pairQR(r.Context(), bytes.NewReader(data))
 		if err != nil {
-			http.Error(w, "Pairing failed", 422)
+			code := "handshake_failed"
+			var problem *pairError
+			if errors.As(err, &problem) {
+				code = problem.code
+			}
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			json.NewEncoder(w).Encode(map[string]string{"error": code})
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]string{"id": id})

@@ -45,8 +45,27 @@ const TEXT = document.documentElement.lang.startsWith('zh') ? {
   imgTooLarge: '图片大小不能超过 4 MiB',
   pairing: '正在配对…',
   pairSuccess: '配对成功',
-  pairFailed: '配对失败，请确认双方在线且邀请未过期。',
-  choosePng: '选择 PNG 图片',
+  pairFailed: '配对未完成，请检查本机连接后重试。',
+  relay: {
+    off: '本机仅启用了局域网配对',
+    connecting: '本机正在连接中继…',
+    ready: '本机中继已就绪',
+    direct: '本机已注册，跨网仅可尝试直连',
+    unavailable: '本机中继未就绪，正在重试。跨网配对可尝试切换到手机热点。',
+  },
+  pairErrors: {
+    invalid_invite: '无法识别邀请。请粘贴完整配对码或选择原始二维码 PNG。',
+    own_invite: '这是本机的邀请。请在另一台设备上接受。',
+    busy: '有其他配对正在进行，请稍后重试。',
+    already_paired: '已与这台设备配对，请在联系人列表中打开会话。',
+    incompatible: '配对协议不兼容。请将两台设备更新到同一版本。',
+    lan_only: '本机仅启用了局域网配对。请连接同一局域网或启用中继。',
+    relay_unavailable: '本机无法连接中继。请检查网络是否允许 UDP 出站，等中继就绪后重试。',
+    peer_unregistered: '中继未找到对方。请确认双方版本一致，且对方显示“本机中继已就绪”。',
+    unreachable: '无法连接对方。请确认两台设备都在线，并检查双方的网络连接。',
+    rejected: '对方未接受此邀请。配对码可能已过期、用过或被替换，请对方生成新邀请。',
+    handshake_failed: '配对确认未完成。请保持双方在线，用新邀请重试。',
+  },
 } : {
   noMessages: 'No messages yet',
   noMatch: 'No matching contacts',
@@ -83,8 +102,27 @@ const TEXT = document.documentElement.lang.startsWith('zh') ? {
   imgTooLarge: 'Image size cannot exceed 4 MiB',
   pairing: 'Pairing...',
   pairSuccess: 'Pairing complete',
-  pairFailed: 'Pairing failed. Ensure both peers are online and the invite is valid.',
-  choosePng: 'Select PNG File',
+  pairFailed: 'Pairing failed. Check your connection to Aegis and try again.',
+  relay: {
+    off: 'This device is in LAN-only mode',
+    connecting: 'Connecting this device to the relay…',
+    ready: 'Relay ready on this device',
+    direct: 'Registered for direct connections only',
+    unavailable: 'Relay unavailable. Retrying… For pairing across networks, try a mobile hotspot.',
+  },
+  pairErrors: {
+    invalid_invite: 'Cannot read this invite. Paste the full code or select the original QR PNG.',
+    own_invite: 'This invite is from this device. Accept it on the other device.',
+    busy: 'Another pairing is in progress. Try again shortly.',
+    already_paired: 'Already paired. Open the conversation in your contacts.',
+    incompatible: 'Incompatible pairing protocols. Update both devices to the same version.',
+    lan_only: 'This device is in LAN-only mode. Join the same local network or enable the relay.',
+    relay_unavailable: 'Cannot reach the relay. Check that your network allows outgoing UDP and retry when the relay is ready.',
+    peer_unregistered: 'The relay could not find the other device. Check that both versions match and the other device shows “Relay ready”.',
+    unreachable: 'Cannot reach the other device. Check that both devices are online and connected.',
+    rejected: 'Invite rejected. It may have expired, been used or been replaced. Ask for a new invite.',
+    handshake_failed: 'Pairing confirmation failed. Keep both devices online and retry with a new invite.',
+  },
 };
 
 const token = location.hash.slice(1) || sessionStorage.getItem('session');
@@ -111,7 +149,14 @@ async function api(op, body) {
   const response = await fetch('/api/' + op, {
     method: op === 'state' ? 'GET' : 'POST', body, headers, redirect: 'error',
   });
-  if (!response.ok) throw new Error(String(response.status));
+  if (!response.ok) {
+    const error = new Error(String(response.status));
+    if (op === 'pair' && response.status === 422) {
+      const body = await response.json().catch(() => null);
+      error.reason = body?.error;
+    }
+    throw error;
+  }
   if (op === 'invite') {
     return { code: response.headers.get('X-Aegis-Invite') || '', blob: await response.blob() };
   }
@@ -238,6 +283,13 @@ async function refresh() {
   if (refreshing) return refreshing;
   refreshing = api('state').then(next => {
     $('warning').hidden = true;
+    const relay = $('relayStatus');
+    relay.hidden = typeof next.relay !== 'string' || !Object.hasOwn(TEXT.relay, next.relay);
+    if (!relay.hidden && relay.textContent !== TEXT.relay[next.relay]) {
+      relay.textContent = TEXT.relay[next.relay];
+      relay.classList.toggle('ready', next.relay === 'ready');
+      relay.classList.toggle('limited', ['off', 'direct', 'unavailable'].includes(next.relay));
+    }
     if (JSON.stringify(next) === JSON.stringify(state)) return;
     const added = next.contacts.find(id => !state.contacts.includes(id));
     state = next;
@@ -255,6 +307,7 @@ async function refresh() {
       renderThread(false);
     }
   }).catch(err => {
+    $('relayStatus').hidden = true;
     $('warning').textContent = err.message === '401' ? TEXT.authWarning : TEXT.offlineWarning;
     $('warning').hidden = false;
   }).finally(() => { refreshing = null; ready(); });
@@ -428,24 +481,31 @@ $('copyCode').onclick = async () => {
     window.prompt(TEXT.copyCodePrompt, inviteCode);
   }
 };
-$('pairCodeBtn').onclick = async () => {
-  const code = $('codeInput').value.trim();
-  if (!code) return;
+async function acceptInvite(invite) {
+  if (!invite || $('pairCodeBtn').disabled) return;
+  const byCode = typeof invite === 'string';
+  const button = byCode ? $('pairCodeBtn') : $('choose').querySelector('span');
+  const label = button.textContent;
   $('pairError').hidden = true;
-  $('pairCodeBtn').disabled = $('choose').disabled = true;
+  $('pairCodeBtn').disabled = $('choose').disabled = $('codeInput').readOnly = true;
+  button.textContent = TEXT.pairing;
   try {
-    const { id } = await api('pair', code);
+    const { id } = await api('pair', byCode ? invite : await invite.arrayBuffer());
     $('codeInput').value = '';
     dialog.close();
     await refresh();
     select(id);
     notify(TEXT.pairSuccess);
-  } catch {
-    pairError(TEXT.pairFailed);
+  } catch (err) {
+    const known = typeof err.reason === 'string' && Object.hasOwn(TEXT.pairErrors, err.reason);
+    pairError(known ? TEXT.pairErrors[err.reason] : TEXT.pairFailed);
   } finally {
-    $('pairCodeBtn').disabled = $('choose').disabled = false;
+    $('pairCodeBtn').disabled = $('choose').disabled = $('codeInput').readOnly = false;
+    button.textContent = label;
   }
-};
+}
+$('pairCodeBtn').onclick = () => acceptInvite($('codeInput').value.trim());
+$('codeInput').oninput = () => { $('pairError').hidden = true; };
 $('codeInput').onkeydown = e => {
   if (e.key === 'Enter') {
     e.preventDefault();
@@ -457,29 +517,12 @@ $('importQR').onclick = $('upload').onclick = $('add').onclick = () => openPair(
 $('dismiss').onclick = () => dialog.close();
 dialog.onclose = clearQR;
 $('choose').onclick = () => $('file').click();
-$('file').onchange = async () => {
+$('file').onchange = () => {
   const file = $('file').files[0];
   if (!file) return;
-  if (file.size > 4194304) {
-    $('file').value = '';
-    return pairError(TEXT.imgTooLarge);
-  }
-  $('pairError').hidden = true;
-  $('pairCodeBtn').disabled = $('choose').disabled = true;
-  $('choose').querySelector('span').textContent = TEXT.pairing;
-  try {
-    const { id } = await api('pair', await file.arrayBuffer());
-    dialog.close();
-    await refresh();
-    select(id);
-    notify(TEXT.pairSuccess);
-  } catch {
-    pairError(TEXT.pairFailed);
-  } finally {
-    $('file').value = '';
-    $('pairCodeBtn').disabled = $('choose').disabled = false;
-    $('choose').querySelector('span').textContent = TEXT.choosePng;
-  }
+  $('file').value = '';
+  if (file.size > 4194304) return pairError(TEXT.imgTooLarge);
+  return acceptInvite(file);
 };
 
 (async function keepAlive() {

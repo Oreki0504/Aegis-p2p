@@ -159,6 +159,9 @@ dialog h2 { font-size: 15.5px; font-weight: 600 }
 .switch [aria-pressed=true] { background: var(--bg); color: var(--ink); border-color: var(--line); box-shadow: 0 1px 2px #0f172a0d }
 dialog p { font-size: 12.5px; color: var(--muted); margin: 8px auto 14px; font-variant-numeric: tabular-nums }
 dialog small { display: block; margin-top: 14px; font-size: 11.5px; color: var(--muted) }
+#relayStatus { font-size: 12px; font-weight: 500 }
+#relayStatus.ready { color: #047857 }
+#relayStatus.limited { color: #92400e }
 #picture { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); padding: 6px; background: var(--bg) }
 #receive { margin: 14px 0 10px }
 .pasteRow { display: flex; gap: 6px; margin-top: 12px }

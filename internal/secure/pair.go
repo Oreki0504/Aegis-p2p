@@ -146,6 +146,12 @@ func (s *Store) Accept(remote string, first []byte) ([]byte, error) {
 	return reply, nil
 }
 
+func (s *Store) Paired(remote string) (bool, error) {
+	var active bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM olm_contacts WHERE peer=? AND active=1)", remote).Scan(&active)
+	return active, err
+}
+
 // PairingReply is scoped to the authenticated peer. A retry must still
 // verify this proof against its original, unconfirmed Olm session.
 func (s *Store) PairingReply(remote string) ([]byte, error) {

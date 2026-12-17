@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/png"
 	"io"
 	"os"
@@ -14,14 +15,37 @@ import (
 	"sync"
 	"time"
 
+	"aegis/internal/transport"
+
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/makiuchi-d/gozxing"
 	decoder "github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/multiformats/go-multistream"
 	qr "github.com/skip2/go-qrcode"
 )
 
 const pairProtocol = "/aegis/pair/2"
+
+// Only these fixed codes reach the web UI. Dial errors can include addresses
+// and peer IDs, and malformed input must never be echoed back.
+type pairError struct{ code, message string }
+
+func (e *pairError) Error() string { return e.message }
+
+var (
+	errInvalidInvite  = &pairError{"invalid_invite", "invalid invitation"}
+	errOwnInvite      = &pairError{"own_invite", "own invitation"}
+	errPairBusy       = &pairError{"busy", "another pairing is in progress"}
+	errAlreadyPaired  = &pairError{"already_paired", "already paired"}
+	errIncompatible   = &pairError{"incompatible", "incompatible pairing protocol"}
+	errLANOnly        = &pairError{"lan_only", "peer not found in LAN-only mode"}
+	errNoRelay        = &pairError{"relay_unavailable", "cannot reach rendezvous or relay"}
+	errNotRegistered  = &pairError{"peer_unregistered", "peer is not registered at rendezvous"}
+	errUnreachable    = &pairError{"unreachable", "cannot connect to peer"}
+	errInviteRejected = &pairError{"rejected", "invitation rejected or expired"}
+)
 
 // Either party can hold the previous confirmation, depending on who
 // generated the new invitation. Never replace an established session.
@@ -31,6 +55,7 @@ type pairRequest struct {
 }
 
 type pairResponse struct {
+	Error        string `json:",omitempty"`
 	Offer        []byte `json:",omitempty"`
 	Confirmation []byte `json:",omitempty"`
 	Recovered    bool   `json:",omitempty"`
@@ -76,10 +101,16 @@ const maxQRSize = 4 << 20
 func parseInvitation(raw string) (peer.ID, string, error) {
 	fields := strings.Split(strings.TrimSpace(raw), ":")
 	if len(fields) != 4 || fields[0] != "aegis" || fields[1] != "1" || len(fields[3]) != 43 {
-		return "", "", errors.New("invalid invitation")
+		return "", "", errInvalidInvite
 	}
 	id, err := peer.Decode(fields[2])
-	return id, fields[3], err
+	if err != nil {
+		return "", "", errInvalidInvite
+	}
+	if raw, err := base64.RawURLEncoding.Strict().DecodeString(fields[3]); err != nil || len(raw) != 32 {
+		return "", "", errInvalidInvite
+	}
+	return id, fields[3], nil
 }
 
 func scan(f io.ReadSeeker) (peer.ID, string, error) {
@@ -115,23 +146,28 @@ func (n *node) accept(s network.Stream) {
 	if r.Decode(&request) != nil {
 		return
 	}
-	// Simultaneous scans must not overwrite each other's pending session.
-	// Waiting here would deadlock two peers that both started a scan.
-	if !n.pairing.TryLock() {
-		return
-	}
-	defer n.pairing.Unlock()
 	n.inv.Lock()
 	if time.Now().After(n.inv.until) || n.inv.token == "" || subtle.ConstantTimeCompare([]byte(request.Token), []byte(n.inv.token)) != 1 {
 		n.inv.Unlock()
+		w.Encode(pairResponse{Error: errInviteRejected.code})
 		return
 	}
+	// Only a valid invitation can learn that we are busy. Never wait on
+	// simultaneous scans or consume the invitation on a busy response.
+	if !n.pairing.TryLock() {
+		n.inv.Unlock()
+		w.Encode(pairResponse{Error: errPairBusy.code})
+		return
+	}
+	defer n.pairing.Unlock()
 	n.inv.token = ""
-	defer n.inv.Unlock()
+	n.inv.Unlock()
 	remote := s.Conn().RemotePeer().String()
 	if len(request.Confirmation) > 0 {
 		if n.store.Confirm(remote, request.Confirmation) == nil {
 			w.Encode(pairResponse{Recovered: true})
+		} else if active, _ := n.store.Paired(remote); active {
+			w.Encode(pairResponse{Error: errAlreadyPaired.code})
 		}
 		return
 	}
@@ -141,6 +177,12 @@ func (n *node) accept(s network.Stream) {
 	}
 	if len(confirmation) > 0 {
 		w.Encode(pairResponse{Confirmation: confirmation})
+		return
+	}
+	if active, err := n.store.Paired(remote); err != nil || active {
+		if active {
+			w.Encode(pairResponse{Error: errAlreadyPaired.code})
+		}
 		return
 	}
 	offer, err := n.store.Offer()
@@ -170,7 +212,7 @@ func (n *node) pair(ctx context.Context, path string) (string, error) {
 func (n *node) pairQR(ctx context.Context, f io.ReadSeeker) (string, error) {
 	id, token, err := scan(f)
 	if err != nil {
-		return "", err
+		return "", errInvalidInvite
 	}
 	return n.pairWithToken(ctx, id, token)
 }
@@ -185,31 +227,68 @@ func (n *node) pairCode(ctx context.Context, code string) (string, error) {
 
 func (n *node) pairWithToken(ctx context.Context, id peer.ID, token string) (string, error) {
 	if id == n.h.ID() {
-		return "", errors.New("own invitation")
+		return "", errOwnInvite
 	}
 	if !n.pairing.TryLock() {
-		return "", errors.New("another pairing is in progress")
+		return "", errPairBusy
 	}
 	defer n.pairing.Unlock()
-	s, err := n.open(ctx, id, pairProtocol)
+	confirmation, err := n.store.PairingReply(id.String())
 	if err != nil {
 		return "", err
+	}
+	// The inviter may have committed while the scanner lost the last
+	// frame. Preserve recovery in either direction when a proof exists.
+	if len(confirmation) == 0 {
+		active, err := n.store.Paired(id.String())
+		if err != nil {
+			return "", err
+		}
+		if active {
+			return "", errAlreadyPaired
+		}
+	}
+	s, err := n.open(ctx, id, pairProtocol)
+	if err != nil {
+		reason := errUnreachable
+		switch {
+		case errors.Is(err, multistream.ErrNotSupported[protocol.ID]{}):
+			reason = errIncompatible
+		case n.wan == nil:
+			reason = errLANOnly
+		case errors.Is(err, transport.ErrPeerUnregistered):
+			reason = errNotRegistered
+		case errors.Is(err, transport.ErrRelayUnavailable):
+			reason = errNoRelay
+		}
+		return "", fmt.Errorf("%w: %w", reason, err)
 	}
 	defer s.Close()
 	if s.Conn().RemotePeer() != id {
 		return "", errors.New("unexpected remote identity")
 	}
 	r, w := json.NewDecoder(io.LimitReader(s, 65536)), json.NewEncoder(s)
-	confirmation, err := n.store.PairingReply(id.String())
-	if err != nil {
-		return "", err
-	}
 	if err = w.Encode(pairRequest{Token: token, Confirmation: confirmation}); err != nil {
 		return "", err
 	}
 	var response pairResponse
 	if err = r.Decode(&response); err != nil {
-		return "", errors.New("invitation rejected or expired")
+		// Older /pair/2 peers close the stream without a rejection frame.
+		if errors.Is(err, io.EOF) {
+			return "", errInviteRejected
+		}
+		return "", err
+	}
+	switch response.Error {
+	case "":
+	case errPairBusy.code:
+		return "", errPairBusy
+	case errInviteRejected.code:
+		return "", errInviteRejected
+	case errAlreadyPaired.code:
+		return "", errAlreadyPaired
+	default:
+		return "", errors.New("unexpected pairing response")
 	}
 	if len(confirmation) > 0 {
 		if !response.Recovered {

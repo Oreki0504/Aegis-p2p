@@ -4,20 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/net/swarm"
 	"github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
+	"github.com/multiformats/go-multistream"
 )
 
 const rendezvous protocol.ID = "/aegis/rendezvous/1.0.0"
+
+var (
+	ErrPeerUnregistered = errors.New("peer not registered at rendezvous")
+	ErrRelayUnavailable = errors.New("cannot reach rendezvous or relay")
+)
 
 func directQUIC(a ma.Multiaddr) bool {
 	return len(a) == 3 && (a[0].Protocol().Code == ma.P_IP4 || a[0].Protocol().Code == ma.P_IP6) &&
@@ -74,6 +84,23 @@ type WAN struct {
 	h       host.Host
 	server  peer.AddrInfo
 	circuit ma.Multiaddr
+	status  atomic.Value // string, set after the first registration attempt
+}
+
+// Status reports this device's last registration result. A connection to
+// the server alone does not mean it reserved a circuit for this device.
+func (w *WAN) Status() string {
+	if w == nil {
+		return "off"
+	}
+	status, _ := w.status.Load().(string)
+	if status == "" {
+		return "connecting"
+	}
+	if w.h.Network().Connectedness(w.server.ID) != network.Connected {
+		return "unavailable"
+	}
+	return status
 }
 
 // Join waits for the first registration attempt, then retries in the background.
@@ -111,7 +138,7 @@ func newWAN(h host.Host, server peer.AddrInfo) (*WAN, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &WAN{h, server, server.Addrs[0].Encapsulate(suffix)}, nil
+	return &WAN{h: h, server: server, circuit: server.Addrs[0].Encapsulate(suffix)}, nil
 }
 
 func (w *WAN) maintain(ctx context.Context, next time.Time) {
@@ -137,15 +164,18 @@ func (w *WAN) renew(ctx context.Context) time.Time {
 	if err == nil || w.h.Network().Connectedness(w.server.ID) == network.Connected {
 		_, registerErr := w.query(ctx, "")
 		if registerErr == nil && err != nil {
+			w.status.Store("direct")
 			log.Printf("relay unavailable, registered for direct connections: %v", err)
 			return time.Now().Add(20 * time.Second)
 		}
 		err = registerErr
 	}
 	if err != nil {
+		w.status.Store("unavailable")
 		log.Printf("rendezvous/relay unavailable, retrying: %v", err)
 		return time.Time{}
 	}
+	w.status.Store("ready")
 	return time.Now().Add(min(20*time.Second, time.Until(reservation.Expiration)/2))
 }
 
@@ -166,11 +196,38 @@ func (w *WAN) query(ctx context.Context, target string) (ma.Multiaddr, error) {
 	if err := json.NewDecoder(io.LimitReader(s, 512)).Decode(&address); err != nil {
 		return nil, err
 	}
+	if address == "" && target != "" {
+		return nil, ErrPeerUnregistered
+	}
 	a, err := ma.NewMultiaddr(address)
 	if err != nil || !directQUIC(a) {
-		return nil, errors.New("no registered QUIC address")
+		return nil, errors.New("invalid rendezvous address")
 	}
 	return a, nil
+}
+
+// OpenWithDiscovery gives a newly started inviter time to register. Retry
+// only before opening the application stream, never after sending a token.
+// Wait for libp2p's circuit dial backoff before each new attempt. Ordinary
+// message delivery uses Open so it can fall back to the mailbox promptly.
+func (w *WAN) OpenWithDiscovery(ctx context.Context, id peer.ID, proto protocol.ID) (network.Stream, error) {
+	ctx, cancel := context.WithTimeout(ctx, 17*time.Second)
+	defer cancel()
+	s, err := w.Open(ctx, id, proto)
+	for _, delay := range []time.Duration{swarm.BackoffBase, swarm.BackoffBase + swarm.BackoffCoef} {
+		// The directory can fill in before the failed circuit's backoff
+		// expires. A peer behind a restrictive NAT still needs that circuit.
+		if !errors.Is(err, ErrPeerUnregistered) && !errors.Is(err, ErrRelayUnavailable) && !errors.Is(err, swarm.ErrDialBackoff) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(delay + 100*time.Millisecond):
+		}
+		s, err = w.Open(ctx, id, proto)
+	}
+	return s, err
 }
 
 // Open prefers existing direct connections, then a live circuit (libp2p
@@ -179,18 +236,33 @@ func (w *WAN) Open(ctx context.Context, id peer.ID, proto protocol.ID) (network.
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	allow := network.WithAllowLimitedConn(ctx, "Aegis relay fallback")
-	if s, err := w.h.NewStream(network.WithNoDial(allow, "reuse"), id, proto); err == nil {
-		return s, nil
+	if s, err := w.h.NewStream(network.WithNoDial(allow, "reuse"), id, proto); err == nil || errors.Is(err, multistream.ErrNotSupported[protocol.ID]{}) {
+		return s, err
 	}
-	if addr, err := w.query(ctx, id.String()); err == nil {
+	addr, lookupErr := w.query(ctx, id.String())
+	addrs := []ma.Multiaddr{w.circuit}
+	if lookupErr == nil && manet.IsPublicAddr(addr) {
+		// libp2p races the circuit 500 ms behind public QUIC. A symmetric
+		// NAT need not wait for a full direct timeout or redial the same IP.
+		addrs = append(addrs, addr)
+	} else if lookupErr == nil {
+		// Private endpoints get no relay delay from the default dial ranker.
 		direct, stop := context.WithTimeout(network.WithForceDirectDial(ctx, "try observed QUIC endpoint"), 2*time.Second)
-		err = w.h.Connect(direct, peer.AddrInfo{ID: id, Addrs: []ma.Multiaddr{addr}})
+		err := w.h.Connect(direct, peer.AddrInfo{ID: id, Addrs: []ma.Multiaddr{addr}})
 		stop()
 		if err == nil {
 			return w.h.NewStream(network.WithNoDial(ctx, "direct"), id, proto)
 		}
 	}
-	if err := w.h.Connect(allow, peer.AddrInfo{ID: id, Addrs: []ma.Multiaddr{w.circuit}}); err != nil {
+	if err := w.h.Connect(allow, peer.AddrInfo{ID: id, Addrs: addrs}); err != nil {
+		// An empty directory entry need not imply a missing reservation.
+		// Report the lookup result only after the circuit also failed.
+		if errors.Is(lookupErr, ErrPeerUnregistered) {
+			return nil, fmt.Errorf("%w: %w", ErrPeerUnregistered, err)
+		}
+		if lookupErr != nil {
+			return nil, fmt.Errorf("%w: %w", ErrRelayUnavailable, err)
+		}
 		return nil, err
 	}
 	return w.h.NewStream(network.WithNoDial(allow, "connected"), id, proto)

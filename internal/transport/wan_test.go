@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -47,10 +48,10 @@ func TestBackgroundRegistration(t *testing.T) {
 		<-release
 		json.NewEncoder(s).Encode(s.Conn().RemoteMultiaddr().String())
 	})
-	joined := make(chan error, 1)
+	joined := make(chan *WAN, 1)
 	go func() {
-		_, err := JoinBackground(ctx, h, info)
-		joined <- err
+		w, _ := JoinBackground(ctx, h, info)
+		joined <- w
 	}()
 	select {
 	case <-started:
@@ -58,9 +59,9 @@ func TestBackgroundRegistration(t *testing.T) {
 		t.Fatal("registration failed without a relay slot")
 	}
 	select {
-	case err := <-joined:
-		if err != nil {
-			t.Fatal(err)
+	case w := <-joined:
+		if w.Status() != "connecting" {
+			t.Fatalf("unexpected initial status: %s", w.Status())
 		}
 	case <-time.After(time.Second):
 		t.Fatal("JoinBackground waited for the remote response")
@@ -68,6 +69,58 @@ func TestBackgroundRegistration(t *testing.T) {
 	info.Addrs = []ma.Multiaddr{ma.StringCast("/dns4/localhost/tcp/4200")}
 	if _, err := JoinBackground(ctx, h, info); err == nil {
 		t.Fatal("accepted an invalid server address")
+	}
+}
+
+func TestWANRegistrationStatusAndMissingPeer(t *testing.T) {
+	server, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	h, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	info := peer.AddrInfo{ID: server.ID(), Addrs: server.Addrs()}
+	w, err := newWAN(h, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	w.renew(ctx)
+	if got := w.Status(); got != "unavailable" {
+		t.Fatalf("a connection without relay or directory support reported %s", got)
+	}
+	Serve(server)
+	w.renew(ctx)
+	if got := w.Status(); got != "direct" {
+		t.Fatalf("directory without relay slots reported %s", got)
+	}
+	r, err := relay.New(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	w.renew(ctx)
+	if got := w.Status(); got != "ready" {
+		t.Fatalf("successful reservation reported %s", got)
+	}
+	absent, err := New("/ip4/127.0.0.1/udp/0/quic-v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer absent.Close()
+	if _, err := w.Open(ctx, absent.ID(), "/test"); !errors.Is(err, ErrPeerUnregistered) {
+		t.Fatalf("missing registration not distinguished from relay failure: %v", err)
+	}
+	if err := h.Network().ClosePeer(server.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.Status(); got != "unavailable" {
+		t.Fatalf("closed circuit still reported %s", got)
 	}
 }
 
